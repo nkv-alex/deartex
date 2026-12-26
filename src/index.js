@@ -12,6 +12,8 @@ const aiInput = require('./detectors/ai-input');
 const handshake = require('./detectors/handshake');
 const tlsFingerprint = require('./utils/tls-fingerprint');
 const clientScripts = require('./client/scripts');
+const seo = require('./seo');
+const privacy = require('./privacy');
 const pkg = require('../package.json');
 
 /**
@@ -38,6 +40,7 @@ function deartex(userConfig) {
   middleware.issueChallenge = core.issueChallenge;
   middleware.handleVerify = core.handleVerify;
   middleware.handleBeacon = core.handleBeacon;
+  middleware.handleConsent = core.handleConsent;
   middleware.transformHtml = core.transformHtml;
   middleware.transformHeaders = core.transformHeaders;
   middleware.buildDecoyResponse = core.buildDecoyResponse;
@@ -56,6 +59,8 @@ deartex.buildProfile = buildProfile;
 deartex.challenge = challenge;
 deartex.transformers = transformers;
 deartex.clientScripts = clientScripts;
+deartex.seo = seo;
+deartex.privacy = privacy;
 deartex.detectors = { webfetch, curlJs, browser, aiInput, handshake };
 deartex.tlsFingerprint = tlsFingerprint;
 deartex.version = pkg.version;

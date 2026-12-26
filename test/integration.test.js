@@ -676,6 +676,26 @@ test('integration: curl, GPTBot and Go-http-client receive decoy pages/JSON with
   });
 });
 
+test('integration: verified search crawlers bypass honeypot decoys', async () => {
+  await withFixture({ trustProxy: true }, async ({ port }) => {
+    const response = await request(port, {
+      path: '/__deartex/decoy.json',
+      headers: {
+        Host: 'app.example.test',
+        'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+        'X-Forwarded-For': '66.249.66.1',
+      },
+    });
+
+    assert.equal(response.status, 200);
+    assert.match(response.headers['content-type'], /^text\/html/);
+    assert.ok(response.text.includes(REAL_BODY_MARKER), 'verified crawler should pass through to the application');
+    assert.equal(response.text.includes('Northwind Labs'), false);
+    assert.equal(response.headers['x-deartex-tier'], undefined);
+    assert.equal(response.headers['set-cookie'], undefined);
+  });
+});
+
 test('integration: decoy JSON preference via /api path or application/json Accept', async () => {
   await withFixture({}, async ({ port }) => {
     // Under /api => JSON decoy even when Accept prefers HTML.
@@ -1419,7 +1439,7 @@ test('integration: without a body parser the same AI POST body is not detected a
 /* ========================================================================== */
 
 test('integration: challenge.js in vm solves PoW, verifies, reloads and earns serve; flagged path reloads to decoy', async () => {
-  await withFixture({}, async ({ port, guard, events }) => {
+  await withFixture({ privacy: { minimizeFingerprinting: false } }, async ({ port, guard, events }) => {
     const challengeHeaders = without(chromeHeaders(), 'Accept-Language');
 
     // --- Clean challenge flow ------------------------------------------------
@@ -1541,7 +1561,7 @@ test('integration: challenge.js in vm solves PoW, verifies, reloads and earns se
 });
 
 test('integration: probe.js in vm registers passive listeners and beacons; flagged beacon taints vid to decoy', async () => {
-  await withFixture({}, async ({ port, guard, events }) => {
+  await withFixture({ privacy: { minimizeFingerprinting: false } }, async ({ port, guard, events }) => {
     const probeJs = await request(port, { path: '/__deartex/probe.js', headers: { Host: 'app.example.test' } });
     assert.equal(probeJs.status, 200);
 

@@ -22,6 +22,14 @@ const guard = deartex({
   identify: true, // diagnostic headers; turn off in production
   // trustProxy: true, // only behind a proxy that rewrites X-Forwarded-*
   challenge: { difficulty: 14 },
+  seo: { verifyDns: true, strictEquivalence: true },
+  privacy: { requireConsent: true, respectGpc: true, minimizeFingerprinting: true },
+  scope: {
+    requireAttestation: true,
+    attestOwnership: true,
+    allowedHosts: ['127.0.0.1', 'localhost'],
+    thirdPartyPromptInjection: false,
+  },
   onEvent(event) {
     if (event.type === 'request') {
       console.log(`[deartex] tier=${event.tier} score=${event.score} path=${event.path}`);

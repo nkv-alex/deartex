@@ -3,6 +3,8 @@
 const zlib = require('node:zlib');
 const { isHtmlContentType, header, serializeCookie } = require('./utils/headers');
 const { stripQuery, isUnderPrefix, pathMatches, appendVary } = require('./utils/paths');
+const seo = require('./seo');
+const { evaluatePrivacy } = require('./privacy');
 
 const INTERNAL_BODY_LIMIT = 64 * 1024;
 
@@ -138,6 +140,21 @@ function sendBuilt(res, method, built) {
   else res.end(built.body);
 }
 
+function consentRequestAllowed(req, profile) {
+  const headers = req && req.headers || {};
+  const fetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite === 'cross-site') return false;
+  const origin = String(headers.origin || '').trim();
+  if (!origin) return true;
+  try {
+    const url = new URL(origin);
+    return url.host.toLowerCase() === String(profile.host || '').toLowerCase() &&
+      url.protocol === `${profile.proto}:`;
+  } catch {
+    return false;
+  }
+}
+
 function decodeBody(buffer, encodingHeader) {
   const encoding = String(encodingHeader || '').toLowerCase().trim();
   if (!encoding || encoding === 'identity') return buffer;
@@ -179,11 +196,13 @@ function toBuffer(chunk, encoding) {
   return Buffer.from(String(chunk === undefined || chunk === null ? '' : chunk), 'utf8');
 }
 
-function shouldRewriteServe(config) {
+function shouldRewriteServe(config, ctx) {
+  if (config.seo && config.seo.strictEquivalence && ctx && ctx.tier === 'serve') return false;
   const probe = Boolean(
     config.transform.probe &&
       config.detectors.browser &&
       config.detectors.browser.enabled &&
+      (!ctx || !ctx.privacy || ctx.privacy.probeAllowed) &&
       config.detectors.browser.probePath
   );
   const content = Boolean(
@@ -202,7 +221,8 @@ function shouldRewriteServe(config) {
 function installServeRewrite(core, req, res, ctx) {
   const config = core.config;
   if (req.method === 'HEAD') return false;
-  if (!shouldRewriteServe(config)) return false;
+  if (ctx.verifiedCrawler || (ctx.analysis && ctx.analysis.tags && ctx.analysis.tags.includes('scope:out-of-scope'))) return false;
+  if (!shouldRewriteServe(config, ctx)) return false;
   if (typeof res.writeHead !== 'function' || typeof res.write !== 'function' || typeof res.end !== 'function') return false;
 
   const origWriteHead = res.writeHead;
@@ -221,7 +241,9 @@ function installServeRewrite(core, req, res, ctx) {
 
   const existingVid = ctx.profile.cookies[config.challenge.vidCookieName];
   let vidToSet = null;
-  if (!isSafeVid(existingVid)) {
+  const maySetVid = !ctx.privacy || (config.privacy.enabled && !ctx.privacy.respectGpc &&
+    (!config.privacy.requireConsent || ctx.privacy.consented));
+  if (!isSafeVid(existingVid) && maySetVid) {
     vidToSet = require('node:crypto').randomBytes(16).toString('hex');
   }
 
@@ -492,6 +514,25 @@ function installServeRewrite(core, req, res, ctx) {
 
 function createMiddleware(core) {
   const config = core.config;
+  const crawlerCache = core._crawlerCache;
+
+  async function verifyCrawler(profile) {
+    if (!config.seo.enabled) return null;
+    if (!config.seo.verifyDns) return seo.verifyCrawlerSync(profile, config.seo);
+
+    const syncResult = seo.verifyCrawlerSync(profile, config.seo);
+    if (syncResult.verified && syncResult.crawler === 'custom') return syncResult;
+
+    const crawler = seo.matchesCrawlerUserAgent(profile.userAgent, config.seo);
+    if (!crawler) return null;
+    const key = `${profile.ip}|${crawler.name}`;
+    let result = crawlerCache.get(key);
+    if (!result) {
+      result = await seo.verifyCrawlerDns(profile, config.seo);
+      crawlerCache.set(key, result);
+    }
+    return result;
+  }
 
   function baseEvent(ctx) {
     return {
@@ -513,6 +554,18 @@ function createMiddleware(core) {
       next();
       return;
     }
+    let scopedProfile = null;
+    if (config.scope.allowedHosts.length > 0) {
+      scopedProfile = core.buildProfile(req, { body: req.body });
+      if (!core.isHostAllowed(scopedProfile.host)) {
+        if (config.scope.onOutOfScope === 'error') {
+          next(new Error(`deartex request host is outside scope.allowedHosts: ${scopedProfile.host || '(missing Host)'}`));
+        } else {
+          next();
+        }
+        return;
+      }
+    }
     const rawPath = requestPath(req);
     const internalPath = normalizePath(rawPath);
     const method = String(req.method || 'GET').toUpperCase();
@@ -525,7 +578,8 @@ function createMiddleware(core) {
         res.end();
         return;
       }
-      sendScript(res, method, core.probeScript());
+      const profile = core.buildProfile(req);
+      sendScript(res, method, core.probeScript({ privacy: evaluatePrivacy(profile, config) }));
       return;
     }
 
@@ -535,7 +589,37 @@ function createMiddleware(core) {
         res.end();
         return;
       }
-      sendScript(res, method, core.challengeScript());
+      const profile = core.buildProfile(req);
+      sendScript(res, method, core.challengeScript({ privacy: evaluatePrivacy(profile, config) }));
+      return;
+    }
+
+    if (config.privacy.enabled && internalPath === normalizePath(config.privacy.consentPath)) {
+      if (method !== 'POST') {
+        sendJson(res, method, 405, { ok: false, reason: 'method-not-allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!String(header(req.headers || {}, 'content-type')).toLowerCase().includes('application/json')) {
+        sendJson(res, method, 415, { ok: false, reason: 'json-required' });
+        return;
+      }
+      const rawBody = await readBody(req);
+      const parsed = parseBodyObject(req, rawBody);
+      const profile = core.buildProfile(req, { body: parsed === null ? undefined : parsed });
+      if (!consentRequestAllowed(req, profile)) {
+        sendJson(res, method, 403, { ok: false, reason: 'same-origin-required' });
+        return;
+      }
+      const result = core.handleConsent(profile, parsed || {});
+      if (!result.ok) {
+        sendJson(res, method, 400, { ok: false, reason: result.reason });
+        return;
+      }
+      res.writeHead(204, {
+        'Cache-Control': 'no-store',
+        'Set-Cookie': result.cookie,
+      });
+      res.end();
       return;
     }
 
@@ -601,7 +685,16 @@ function createMiddleware(core) {
     const isHoneypot = honeypotBases.some((base) => isUnderPrefix(internalPath, base));
     if (isHoneypot) {
       core.metrics.requests += 1;
-      const profile = core.buildProfile(req, { body: req.body });
+      const profile = scopedProfile || core.buildProfile(req, { body: req.body });
+      const verifiedCrawler = await verifyCrawler(profile);
+      if (verifiedCrawler && verifiedCrawler.verified) {
+        const ctx = core.analyzeProfile(profile, { verifiedCrawler });
+        core.metrics.allowed += 1;
+        core.metrics.serve += 1;
+        core.emit(baseEvent(ctx));
+        next();
+        return;
+      }
       const ctx = core.analyzeProfile(profile, {
         skipAllow: true,
         forceTier: 'decoy',
@@ -612,7 +705,8 @@ function createMiddleware(core) {
         json: /\.json$/i.test(internalPath) || isUnderPrefix(internalPath, `${config.decoy.apiPrefix}`),
       });
       const existingVid = profile.cookies[config.challenge.vidCookieName];
-      if (!isSafeVid(existingVid)) {
+      if (!isSafeVid(existingVid) && config.privacy.enabled && !ctx.privacy.respectGpc &&
+          (!config.privacy.requireConsent || ctx.privacy.consented)) {
         const vid = require('node:crypto').randomBytes(16).toString('hex');
         built.headers['Set-Cookie'] = appendCookieHeader(
           built.headers['Set-Cookie'],
@@ -644,8 +738,9 @@ function createMiddleware(core) {
 
     // ---- 4. Analyze ------------------------------------------------------------
     core.metrics.requests += 1;
-    const profile = core.buildProfile(req, { body: req.body });
-    const ctx = core.analyzeProfile(profile);
+    const profile = scopedProfile || core.buildProfile(req, { body: req.body });
+    const verifiedCrawler = await verifyCrawler(profile);
+    const ctx = core.analyzeProfile(profile, verifiedCrawler && verifiedCrawler.verified ? { verifiedCrawler } : {});
 
     if (ctx.analysis.allowed) {
       core.metrics.allowed += 1;
@@ -656,6 +751,10 @@ function createMiddleware(core) {
     }
 
     if (ctx.tier === 'challenge' && !config.challenge.enabled) {
+      ctx.tier = 'serve';
+      if (ctx.analysis) ctx.analysis.tier = 'serve';
+    }
+    if (ctx.tier === 'challenge' && !ctx.privacy.probeAllowed) {
       ctx.tier = 'serve';
       if (ctx.analysis) ctx.analysis.tier = 'serve';
     }
@@ -678,7 +777,8 @@ function createMiddleware(core) {
       await tarpitDelay(core, ctx);
       const built = core.buildDecoyResponse(ctx);
       const existingVid = profile.cookies[config.challenge.vidCookieName];
-      if (!isSafeVid(existingVid)) {
+      if (!isSafeVid(existingVid) && config.privacy.enabled && !ctx.privacy.respectGpc &&
+          (!config.privacy.requireConsent || ctx.privacy.consented)) {
         const vid = require('node:crypto').randomBytes(16).toString('hex');
         built.headers['Set-Cookie'] = appendCookieHeader(
           built.headers['Set-Cookie'],

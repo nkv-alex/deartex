@@ -13,6 +13,7 @@ const {
   verifyPow,
   issueClearanceToken,
   verifyClearanceToken,
+  challengeNonceDifficulty,
 } = require('./challenge');
 const {
   makeRng,
@@ -22,6 +23,8 @@ const {
 const { parseCookies, serializeCookie } = require('./utils/headers');
 const { pathMatches } = require('./utils/paths');
 const { buildProbeScript, buildChallengeScript } = require('./client/scripts');
+const privacy = require('./privacy');
+const seo = require('./seo');
 const webfetchDetector = require('./detectors/webfetch');
 const curlJsDetector = require('./detectors/curl-js');
 const browserDetector = require('./detectors/browser');
@@ -102,6 +105,27 @@ function clearanceFor(profile, config, nowMs) {
   return { valid: false, reason: result.reason || 'invalid', payload: result.payload || null };
 }
 
+function hostAllowed(host, patterns) {
+  let hostname = String(host || '').trim().toLowerCase();
+  try {
+    if (/[/\\@?#\s]/.test(hostname)) return false;
+    const parsed = new URL(`http://${hostname}`);
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return false;
+    hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return false;
+  }
+  return patterns.some((pattern) => {
+    const value = String(pattern || '').trim().toLowerCase();
+    if (!value) return false;
+    if (value.startsWith('*.')) {
+      const suffix = value.slice(2).replace(/\.$/, '');
+      return hostname !== suffix && hostname.endsWith(`.${suffix}`);
+    }
+    return hostname === value.replace(/\.$/, '');
+  });
+}
+
 /**
  * Create the deartex core: configuration, detectors pipeline, challenge/beacon
  * handlers, response builders and the Node/Express middleware.
@@ -109,6 +133,9 @@ function clearanceFor(profile, config, nowMs) {
  */
 function createCore(userConfig) {
   const config = resolveConfig(userConfig);
+  if (config.scope.requireAttestation && config.scope.attestOwnership !== true) {
+    throw new Error('deartex requires explicit ownership attestation: set scope.attestOwnership to true.');
+  }
   const metrics = {
     requests: 0,
     serve: 0,
@@ -119,6 +146,7 @@ function createCore(userConfig) {
     verifies: 0,
     flagged: 0,
   };
+  const crawlerCache = seo.createCrawlerCache(config.seo.cacheTtlMs, config.seo.negativeCacheTtlMs);
   const reputation = new ReputationStore({
     maxEntries: config.reputation.maxEntries,
     ttlMs: config.reputation.ttlMs,
@@ -143,6 +171,8 @@ function createCore(userConfig) {
       now: nowMs,
       tier: 'serve',
       analysis: null,
+      privacy: privacy.evaluatePrivacy(profile, config),
+      scope: { allowPromptInjection: config.scope.thirdPartyPromptInjection !== false },
       createRng(salt) {
         return makeRng(deriveSeed(config.secret, 'rng', profile.requestId, salt || ''));
       },
@@ -181,6 +211,53 @@ function createCore(userConfig) {
     const nowMs = Number.isFinite(options.now) ? options.now : Date.now();
     const ctx = createCtx(profile, nowMs);
 
+    if (options.verifiedCrawler && options.verifiedCrawler.verified) {
+      ctx.tier = 'serve';
+      ctx.verifiedCrawler = options.verifiedCrawler;
+      ctx.analysis = {
+        requestId: profile.requestId,
+        canary: ctx.canary,
+        tier: 'serve',
+        score: 0,
+        tags: ['seo:verified-crawler'],
+        reasons: ['verified search crawler'],
+        classes: ['verified-crawler'],
+        clearance: { valid: false, reason: 'verified-crawler', exp: null },
+        reputation: null,
+        allowed: true,
+        forced: false,
+        detectors: {},
+        findings: {},
+        verifiedCrawler: options.verifiedCrawler,
+        privacy: ctx.privacy,
+      };
+      return ctx;
+    }
+
+    if (config.scope.allowedHosts.length > 0 && !hostAllowed(profile.host, config.scope.allowedHosts)) {
+      if (config.scope.onOutOfScope === 'error') {
+        throw new Error(`deartex request host is outside scope.allowedHosts: ${profile.host || '(missing Host)'}`);
+      }
+      ctx.tier = 'serve';
+      ctx.analysis = {
+        requestId: profile.requestId,
+        canary: ctx.canary,
+        tier: 'serve',
+        score: 0,
+        tags: ['scope:out-of-scope'],
+        reasons: ['request host is outside configured scope'],
+        classes: ['out-of-scope'],
+        clearance: { valid: false, reason: 'out-of-scope', exp: null },
+        reputation: null,
+        allowed: true,
+        forced: false,
+        detectors: {},
+        findings: {},
+        privacy: ctx.privacy,
+      };
+      return ctx;
+    }
+
     if (!options.skipAllow && isAllowed(profile, config)) {
       ctx.tier = 'serve';
       ctx.analysis = {
@@ -197,6 +274,7 @@ function createCore(userConfig) {
         forced: false,
         detectors: {},
         findings: {},
+        privacy: ctx.privacy,
       };
       return ctx;
     }
@@ -240,6 +318,13 @@ function createCore(userConfig) {
       }
     }
 
+    if (config.scope.thirdPartyPromptInjection === false && findings.some((finding) =>
+      (Array.isArray(finding.classes) && finding.classes.includes('ai-fetcher')) ||
+      (Array.isArray(finding.tags) && finding.tags.includes('webfetch:known-ai'))
+    )) {
+      ctx.scope.allowPromptInjection = false;
+    }
+
     const extraTags = [];
     const extraReasons = [];
     let extraPoints = 0;
@@ -272,6 +357,7 @@ function createCore(userConfig) {
       allowed: false,
       forced: Boolean(options.forceTier),
       handshakeSource: profile.handshake ? profile.handshake.source : 'none',
+      privacy: ctx.privacy,
     };
     return ctx;
   }
@@ -301,7 +387,8 @@ function createCore(userConfig) {
     const vidIsNew = vid !== existingVid;
     const nowMs = Number.isFinite(ctx.now) ? ctx.now : Date.now();
     const uaHash = hashUa(profile.userAgent);
-    const nonce = buildChallengeNonce(config.secret, { vid, uaHash, now: nowMs });
+    const difficulty = ctx.privacy ? ctx.privacy.difficulty : config.challenge.difficulty;
+    const nonce = buildChallengeNonce(config.secret, { vid, uaHash, now: nowMs, difficulty });
     const cookies = [];
     if (vidIsNew) {
       cookies.push(serializeCookie(config.challenge.vidCookieName, vid, {
@@ -314,7 +401,7 @@ function createCore(userConfig) {
     }
     const challenge = {
       nonce,
-      difficulty: config.challenge.difficulty,
+      difficulty,
       vid,
       vidIsNew,
       cookies,
@@ -326,6 +413,11 @@ function createCore(userConfig) {
 
   function handleVerify(profile, body) {
     metrics.verifies += 1;
+    const privacyState = privacy.evaluatePrivacy(profile, config);
+    if (privacyState.respectGpc || !config.privacy.enabled ||
+        (config.privacy.requireConsent && !privacyState.consented)) {
+      return { ok: false, status: 403, reason: 'privacy-restricted' };
+    }
     const nowMs = Date.now();
     const data = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
     const vidCookie = profile.cookies[config.challenge.vidCookieName];
@@ -345,7 +437,8 @@ function createCore(userConfig) {
       emit({ type: 'verify', result: 'bad-nonce', ip: profile.ip });
       return { ok: false, status: 400, reason: 'bad-nonce' };
     }
-    if (!verifyPow(data.nonce, data.answer, config.challenge.difficulty)) {
+    const effectiveDifficulty = challengeNonceDifficulty(data.nonce);
+    if (!verifyPow(data.nonce, data.answer, effectiveDifficulty === null ? config.challenge.difficulty : effectiveDifficulty)) {
       emit({ type: 'verify', result: 'bad-pow', ip: profile.ip });
       return { ok: false, status: 400, reason: 'bad-pow' };
     }
@@ -410,6 +503,9 @@ function createCore(userConfig) {
   }
 
   function handleBeacon(profile, body) {
+    if (!privacy.evaluatePrivacy(profile, config).probeAllowed) {
+      return { ok: false, flagged: false, reason: 'privacy-restricted' };
+    }
     metrics.beacons += 1;
     const data = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
     const signals = data.signals && typeof data.signals === 'object' && !Array.isArray(data.signals) ? data.signals : null;
@@ -443,9 +539,24 @@ function createCore(userConfig) {
     };
   }
 
+  function handleConsent(profile, body) {
+    const data = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    const consent = data.consent === true || data.status === 'granted' || data.consent === 'granted';
+    const revoke = data.consent === false || data.status === 'revoked' || data.consent === 'revoked';
+    if (!consent && !revoke) return { ok: false, reason: 'invalid-consent-choice' };
+    return {
+      ok: true,
+      cookie: privacy.serializeConsentCookie(config, profile, consent ? 'granted' : 'revoked'),
+    };
+  }
+
   const core = {
     config,
+    isHostAllowed(host) {
+      return config.scope.allowedHosts.length === 0 || hostAllowed(host, config.scope.allowedHosts);
+    },
     reputation,
+    _crawlerCache: crawlerCache,
     metrics,
     analyze,
     analyzeProfile,
@@ -453,6 +564,7 @@ function createCore(userConfig) {
     issueChallenge,
     handleVerify,
     handleBeacon,
+    handleConsent,
     transformHtml,
     transformHeaders,
     buildDecoyResponse(ctx, options = {}) {
@@ -461,11 +573,24 @@ function createCore(userConfig) {
     buildChallengeResponse(ctx, challenge) {
       return buildChallengeResponse(ctx, challenge);
     },
-    probeScript() {
-      return buildProbeScript(config);
+    probeScript(ctx) {
+      if (ctx && ctx.privacy && !ctx.privacy.probeAllowed) return '';
+      const options = ctx && ctx.privacy
+        ? { minimal: ctx.privacy.minimalSignals }
+        : {};
+      return buildProbeScript(config, options);
     },
-    challengeScript() {
-      return buildChallengeScript(config);
+    challengeScript(ctx) {
+      if (ctx && ctx.privacy && (ctx.privacy.respectGpc || !config.privacy.enabled ||
+          (config.privacy.requireConsent && !ctx.privacy.consented))) return '';
+      const options = ctx && ctx.privacy
+        ? {
+            minimal: ctx.privacy.minimalSignals,
+            difficulty: ctx.privacy.difficulty,
+            powBudgetMs: ctx.privacy.powBudgetMs,
+          }
+        : {};
+      return buildChallengeScript(config, options);
     },
     emit,
     getMetrics() {
@@ -473,6 +598,7 @@ function createCore(userConfig) {
     },
     reset() {
       reputation.clear();
+      crawlerCache.clear();
       for (const key of Object.keys(metrics)) metrics[key] = 0;
     },
   };

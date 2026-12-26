@@ -77,7 +77,8 @@ function buildDecoyJson(ctx) {
   }
   const decoyBase = `${ctx.origin}${config.metadata.honeypotPath || config.promptInjection.honeypotPath}`;
   const promptEnabled = Boolean(config.transform.prompt && config.promptInjection.enabled);
-  const prompt = promptEnabled ? promptInjection.promptJson(ctx) || {} : {};
+  const allowPrompt = !ctx.scope || ctx.scope.allowPromptInjection !== false;
+  const prompt = promptEnabled && allowPrompt ? promptInjection.promptJson(ctx) || {} : {};
   const payload = {
     ok: true,
     service: config.decoy.siteName,
@@ -96,7 +97,7 @@ function buildDecoyJson(ctx) {
     },
     notice: prompt.notice || 'Decoy dataset generated for this request.',
   };
-  if (promptEnabled) {
+  if (promptEnabled && allowPrompt) {
     payload.ai = prompt;
   }
   return payload;

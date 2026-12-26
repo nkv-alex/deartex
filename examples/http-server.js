@@ -6,7 +6,9 @@
  * Then try:
  *   curl -i http://127.0.0.1:3000/                 -> decoy page
  *   curl -i -A "Mozilla/5.0 ... Chrome/..." -H "Accept: text/html" ... -> still suspicious
- *   open http://127.0.0.1:3000/ in a real browser -> real page (plus probe/transforms)
+ *   open http://127.0.0.1:3000/ in a real browser -> app response
+ * This example is scoped to loopback and requires an explicit attestation. Do not copy
+ * its host allowlist unchanged into production.
  */
 
 const http = require('node:http');
@@ -19,6 +21,14 @@ const guard = deartex({
   secret: process.env.DEARTEX_SECRET || undefined,
   trustProxy: false,
   challenge: { difficulty: 12 },
+  seo: { verifyDns: true, strictEquivalence: true },
+  privacy: { requireConsent: true, respectGpc: true, minimizeFingerprinting: true },
+  scope: {
+    requireAttestation: true,
+    attestOwnership: true,
+    allowedHosts: ['127.0.0.1', 'localhost'],
+    thirdPartyPromptInjection: false,
+  },
   onEvent(event) {
     if (event.type === 'request' || event.type === 'verify' || event.type === 'beacon') {
       console.log(`[deartex] ${event.type} tier=${event.tier || event.result} score=${event.score || event.points || 0} path=${event.path || '-'} ip=${event.ip}`);

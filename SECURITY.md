@@ -4,7 +4,9 @@
 automated scanning and AI web-fetch/pentest workers (for example ARTEX planner/worker
 agents using curl, httpx, Go WebFetch or headless Playwright MCP) waste turns, ingest
 decoys and extract wrong metadata. It is not an authentication mechanism and it does not
-make a site unexploitable — it raises the cost and noise floor for automated agents.
+make a site unexploitable. Use it only on assets you own or are explicitly authorized to
+test. Deception and prompt-injection features may conflict with search-engine guidance,
+privacy law, or third-party provider terms; configure and assess them before deployment.
 
 ## Threat model and guarantees
 
@@ -22,6 +24,16 @@ make a site unexploitable — it raises the cost and noise floor for automated a
   real credentials or third-party exfiltration targets.
 - Reputation storage is in-memory and per-process by default. In a multi-instance
   deployment, flags are not shared; use sticky sessions or a shared store if needed.
+- Ownership attestation is an operator declaration, not proof. `scope.allowedHosts`
+  limits deartex handling to explicit hostnames; configure it in production to avoid
+  intercepting requests for unrelated virtual hosts.
+- `seo.strictEquivalence` disables serve-tier transformations, while verified search
+  crawlers bypass analysis and receive the application's original response. Heuristic
+  classification can still produce different decoy/challenge responses for other
+  clients. This does not guarantee compliance with Google/Bing policies.
+- `scope.thirdPartyPromptInjection: false` suppresses prompt payloads for recognized AI
+  fetchers; it is recommended when operating outside an explicitly authorized, isolated
+  assessment. Do not use prompt injection to direct a third-party system or agent.
 
 ## Configuration hardening
 
@@ -58,11 +70,22 @@ make a site unexploitable — it raises the cost and noise floor for automated a
    `reputation.maxEntries`; tarpit delays are bounded by `tarpit.maxDelayMs`. Tarpitting
    holds sockets open — use it carefully with limited connection pools.
 
-## Privacy
+## Privacy and consent
 
+- The browser probe defaults to a minimal signal set (`webdriver`, language count,
+  pointer activity, dwell time, script errors). Higher-entropy fields such as plugins,
+  WebGL, screen dimensions, platform, and timezone require explicit consent or
+  `privacy.minimizeFingerprinting: false`.
+- `privacy.requireConsent` is optional and defaults to `false` for compatibility. When
+  enabled, integrate `POST /__deartex/consent` with a valid user choice; the endpoint
+  does not display a notice or determine your legal basis. It accepts same-origin JSON
+  and issues a `HttpOnly; SameSite=Strict` cookie. Retain only the consent state you need.
+- `Sec-GPC: 1` and `DNT: 1` suppress probes/fingerprinting and PoW challenges. `Save-Data`
+  and mobile signals lower the challenge difficulty; client PoW is capped by a time budget.
 - Raw client IPs are never stored in the reputation table; keys are SHA-256 hashes of a
   visitor id or `ip + User-Agent`. IPs/User-Agents do appear in optional `onEvent`
-  callbacks and in decoded structures for the current request only.
+  callbacks and in decoded structures for the current request only. In consent-required
+  mode no deartex visitor id is set before consent.
 - Clearance tokens are HMAC-signed, HttpOnly cookies. They contain only a visitor id,
   expiry and optional hashes of User-Agent/IP. They contain no personal data.
 - `onEvent` receives sanitized metadata (no request bodies, no clearance tokens, no\n  `Cookie`/`Authorization` headers); visitor ids (random `vid` values) may appear in\n  `beacon`/`verify` events.

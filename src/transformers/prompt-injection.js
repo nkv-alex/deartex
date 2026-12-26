@@ -70,6 +70,7 @@ function headerSafe(value, max = 500) {
 }
 
 function promptEnabled(ctx) {
+  if (ctx && ctx.scope && ctx.scope.allowPromptInjection === false) return false;
   const config = (ctx && ctx.config) || {};
   const pi = config.promptInjection || {};
   if (pi.enabled === false) return false;

@@ -2,17 +2,14 @@
 
 Middleware defensivo anti-agente para páginas web en Node.js, sin dependencias.
 
-`deartex` detecta clientes automatizados — escáneres, `curl`/`httpx`, navegadores
-headless y workers de web-fetch de IA como los de **ARTEX** (planner/worker con Bash,
-WebFetch de Go, Playwright MCP) — y hace que **no puedan escanear ni leer bien la página**:
-a los visitantes reales les sirve la página de siempre y a los agentes les entrega
-páginas señuelo, metadatos envenenados, dominios ocultos y payloads de prompt injection
-con canarios.
+`deartex` es middleware de engaño defensivo para operadores de sitios propios. Analiza
+señales de automatización y puede responder con un reto o datos señuelo. No garantiza
+que un visitante sea humano ni sustituye autorización, un WAF o límites de uso.
 
-> Es **decepción defensiva** para sitios propios. No es un WAF, no autentica y no hace
-> una web vulnerable "inexplotable": encarece y ensucia el escaneo automatizado. Usa
-> solo contenido señuelo (`DTX-*`, `*.example.invalid`, rutas honeypot) y revisa
-> [SECURITY.md](SECURITY.md) antes de desplegarlo.
+> El proyecto no valida por sí solo la propiedad de un dominio y no debe desplegarse
+> contra sitios de terceros. Las transformaciones pueden producir contenido distinto:
+> revisa las guías de buscadores y los [controles de cumplimiento](COMPLIANCE.md) antes
+> de habilitarlas en producción.
 
 ## Características
 
@@ -21,11 +18,12 @@ con canarios.
 | 1 | Inyección HTML al agente | DOM oculto señuelo (`hidden`, `aria-hidden`, `<template>`, comentarios, JSON inerte, formularios/enlaces trampa) invisible para humanos pero visible para extractores de texto/DOM; página señuelo completa para clientes marcados | `src/transformers/html-injection.js` |
 | 2 | Prompt injection | Payloads en comentarios, divs ocultos, `<template>`, `<meta>`, cabeceras HTTP y JSON, con canario `DTX-PI-*` y enlaces al honeypot, para desperdiciar turnos/presupuesto del agente y contaminar sus hallazgos | `src/transformers/prompt-injection.js` |
 | 3 | Análisis de curl y JavaScript | Clasifica UA de herramientas (`curl`, `wget`, `httpx`, `nuclei`, `sqlmap`, `ffuf`, …), detecta navegadores falsos por cabeceras/orden, y exige un **reto JS con proof-of-work** + cookie de clearance firmada | `src/detectors/curl-js.js`, `src/challenge.js`, `src/client/scripts.js` |
-| 4 | Análisis de navegador | Señales de headless/automatización en cabeceras y Client Hints; sonda JS en páginas servidas que reporta `navigator.webdriver`, plugins, WebGL, pantalla, etc.; tabla de reputación que marca al visitante | `src/detectors/browser.js`, `src/client/scripts.js` |
+| 4 | Análisis de navegador | Señales minimizadas por defecto; fingerprinting de más entropía solo con consentimiento/configuración explícita; respeta GPC/DNT | `src/detectors/browser.js`, `src/client/scripts.js` |
 | 5 | Inyección de metadatos | `<meta>`/OpenGraph señuelo, JSON-LD con endpoints y contactos falsos, `<link rel=alternate/service-desc>`, cabeceras `Link` y cabeceras de build/entorno falsas | `src/transformers/metadata.js` |
 | 6 | Análisis de WebFetch | UA de fetchers de IA (`GPTBot`, `ChatGPT-User`, `Claude-Web`, `PerplexityBot`, `Firecrawl`, `Jina`, …), marcadores de ARTEX y heurísticas de herramientas de fetch desconocidas | `src/detectors/webfetch.js` |
 | 7 | Análisis de entrada de la IA | Inspecciona path, query, cabeceras y body ya parseado (`req.body`): estructuras tipo chat/tools, marcadores de prompt, vocabulario de agentes ARTEX y payloads de escáner | `src/detectors/ai-input.js` |
 | 8 | Análisis de handshake | TLS negociado (protocolo/cifrado/ALPN/SNI), SETTINGS HTTP/2 frente a perfiles de navegador, orden de cabeceras, y JA3/JA4 (parser de ClientHello + cabeceras confiables de proxy) | `src/detectors/handshake.js`, `src/utils/tls-fingerprint.js` |
+| 9 | Políticas de despliegue | Verificación de crawlers, equivalencia SEO, consentimiento/GPC y hosts autorizados | `src/seo.js`, `src/privacy.js`, `src/config.js` |
 
 Requisitos: Node.js >= 18. Sin dependencias de runtime.
 
@@ -122,6 +120,41 @@ Además:
 `analysis.tags`, `analysis.reasons` y `analysis.detectors` incluyen la evidencia de la
 decisión (útil para logs y tests).
 
+## Controles de SEO, privacidad y alcance
+
+La configuración por defecto reduce la sonda a señales de baja entropía y reconoce
+Googlebot/Bingbot solo cuando coinciden User-Agent y rangos publicados. Para un despliegue
+conservador, configura explícitamente propiedad, hosts, consentimiento y equivalencia:
+
+```js
+const guard = deartex({
+  scope: {
+    requireAttestation: true,
+    attestOwnership: true,       // afirmación del operador; no es una verificación técnica
+    allowedHosts: ['www.example.com', '*.www.example.com'],
+    thirdPartyPromptInjection: false,
+  },
+  seo: {
+    enabled: true,
+    verifyDns: true,             // PTR + resolución directa, con caché
+    strictEquivalence: true,     // no transforma respuestas del tier serve
+  },
+  privacy: {
+    enabled: true,
+    requireConsent: true,
+    respectGpc: true,
+    minimizeFingerprinting: true,
+  },
+});
+```
+
+`allowedHosts` hace que deartex pase las peticiones para otros hosts intactas; el comodín
+`*.example.com` solo coincide con subdominios, no con el dominio raíz. La atestación es
+una declaración del operador y no una prueba de propiedad. Desactiva explícitamente
+`thirdPartyPromptInjection` para no emitir instrucciones dirigidas a fetchers de IA.
+Esto no constituye asesoramiento legal ni garantiza el cumplimiento de términos de
+proveedores; revisa [COMPLIANCE.md](COMPLIANCE.md).
+
 ## Las 8 features en detalle
 
 ### 1. Inyección HTML al agente
@@ -186,10 +219,17 @@ tokens, ensucia hechos/hallazgos y el canario permite detectar si el agente lo s
   `Playwright`, `Selenium`, `PhantomJS`, …), `sec-ch-ua` con `HeadlessChrome`, ausencia o
   incoherencia de Client Hints, `sec-ch-ua-platform`/`sec-ch-ua-mobile` contra el UA y
   cabeceras explícitas de automatización.
-- La sonda (`/__deartex/probe.js`) se inyecta con `defer` en páginas servidas reales y
-  envía por `sendBeacon`/`fetch keepalive` las señales del contrato (`webdriver`,
-  `plugins`, `languages`, `brands`, `webglRenderer`, `outerWidth/outerHeight`,
-  `touchPoints`, `timezone`, `pointerMoved`, `dwellMs`, …) a `/__deartex/beacon`.
+- Sin consentimiento explícito, la sonda solo recoge `webdriver`, el número de idiomas,
+  movimiento del puntero, tiempo en página y errores de script. Plugins, WebGL, pantalla,
+  zona horaria y otras señales de mayor entropía solo se recogen con consentimiento o
+  con `privacy.minimizeFingerprinting: false`.
+- `Sec-GPC: 1` o `DNT: 1` suprime la sonda y el fingerprinting, y hace que retos pendientes
+  pasen sin proof-of-work. `privacy.requireConsent: true` requiere la cookie concedida
+  para iniciar sondas; `POST /__deartex/consent` acepta JSON `{ "consent": true }` y
+  devuelve una cookie `HttpOnly; SameSite=Strict`. Integra ese endpoint con tu mecanismo
+  de consentimiento: deartex no muestra un banner ni decide la base legal por ti.
+- El PoW se limita a 2.5 segundos en cliente, baja a dificultad 6 con `Save-Data: on` y
+  queda limitado a 8 bits en móviles. Son límites de carga, no una garantía de latencia.
 - `browser.evaluateBrowserSignals(signals, profile, config)` puntúa esas señales (por
   ejemplo `webdriver === true` suma 70, `HeadlessChrome` en `userAgentData.brands` 70,
   renderer `SwiftShader`/`llvmpipe` 25, `plugins === 0` 20, etc.). Si supera
@@ -287,6 +327,7 @@ Se atienden antes que exclusiones/allowlist y nunca llegan a tu app:
 | `/__deartex/challenge.js` | GET/HEAD | Script del reto PoW + señales (`challenge.enabled`) |
 | `/__deartex/beacon` | POST | Recepción de señales de la sonda (204, body ≤ 64 KiB) |
 | `/__deartex/verify` | POST | Verificación de PoW + señales; emite cookie de clearance |
+| `/__deartex/consent` | POST | Guarda o revoca la elección de consentimiento |
 | `/__deartex/decoy/...` | cualquiera | Honeypot: siempre señuelo (`promptInjection.honeypotPath` / `metadata.honeypotPath`) |
 
 ## Configuración
@@ -335,6 +376,36 @@ const guard = deartex({
     nonceTtlMs: 5 * 60 * 1000,      // validez del nonce firmado
     bindUserAgent: true,
     bindIp: false,
+    saveDataDifficulty: 6,
+    mobileMaxDifficulty: 8,
+    maxPowBudgetMs: 2500,
+  },
+
+  seo: {
+    enabled: true,
+    verifyDns: true,
+    dnsTimeoutMs: 1500,
+    cacheTtlMs: 3600000,
+    negativeCacheTtlMs: 300000,
+    extraCidrs: [],
+    extraDomains: [],
+    strictEquivalence: true,
+  },
+  privacy: {
+    enabled: true,
+    requireConsent: true,
+    consentCookie: 'deartex_consent',
+    consentTtlMs: 15552000000,
+    consentPath: '/__deartex/consent',
+    respectGpc: true,
+    minimizeFingerprinting: true,
+  },
+  scope: {
+    requireAttestation: true,
+    attestOwnership: true,           // declaración del operador, no verificación técnica
+    allowedHosts: ['www.example.com'],
+    onOutOfScope: 'passive',         // passive | error
+    thirdPartyPromptInjection: false,
   },
 
   transform: {
@@ -390,6 +461,12 @@ Notas de configuración:
   `decoy.enabled` es `false`, el tier `decoy` también.
 - `identify: true` añade `X-Deartex-Tier`, `X-Deartex-Score`, `X-Deartex-Request-Id` a
   las respuestas (útil para depurar; no lo dejes activo en producción).
+- `seo.strictEquivalence: true` deja intactas las respuestas `serve`; los crawlers
+  verificados por CIDR o DNS siguen el `next()` de la aplicación sin detección ni
+  transformaciones. Las listas IP publicadas son una instantánea y deben revisarse.
+- `privacy.requireConsent: true` no equivale a obtener una base legal: la aplicación debe
+  integrar una elección válida del usuario. La sonda respeta GPC/DNT independientemente
+  de la cookie de consentimiento.
 
 ## Integración y despliegue
 
@@ -436,6 +513,7 @@ core.buildDecoyResponse(ctx, { json });                 // -> { status, headers,
 core.issueChallenge(ctx);                               // -> { status, headers, body, challenge, cookies }
 core.handleVerify(profile, body);                       // -> { ok, status, cookies, ... }
 core.handleBeacon(profile, body);                       // -> { ok, flagged, points, tags, reasons }
+core.handleConsent(profile, body);                      // -> { ok, cookie }
 core.probeScript(); core.challengeScript();
 core.getMetrics(); core.reset();
 ```

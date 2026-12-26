@@ -31,7 +31,7 @@ const MOBILE_CHROME_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
 function cfg(overrides = {}) {
-  return resolveConfig({ secret: SECRET, ...overrides });
+  return resolveConfig({ secret: SECRET, privacy: { minimizeFingerprinting: false }, ...overrides });
 }
 
 function profile(overrides = {}) {
@@ -915,7 +915,9 @@ test('browser.evaluateBrowserSignals: malformed inputs never throw and structura
   assert.doesNotThrow(() => browser.evaluateBrowserSignals({}, null, null));
   const empty = browser.evaluateBrowserSignals({}, p, null);
   assert.equal(empty.flagged, false);
-  assert.ok(empty.points > 0, 'missing timezone/webgl produce minor points but stay unflagged');
+  assert.equal(empty.points, 0, 'missing fingerprinting consent keeps omitted signals unscored');
+  const fullSignals = browser.evaluateBrowserSignals({}, p, cfg());
+  assert.ok(fullSignals.points > 0, 'missing timezone/webgl produce minor points but stay unflagged with full signals enabled');
 
   // Non-finite values are ignored; malformed arrays do not crash.
   const weird = browser.evaluateBrowserSignals(

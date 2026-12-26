@@ -18,6 +18,8 @@ function transformHtml(html, ctx) {
   if (!ctx || typeof ctx !== 'object' || !ctx.config) return html;
   const { config, tier } = ctx;
   const isServe = tier === 'serve';
+  if (ctx.verifiedCrawler || (ctx.analysis && ctx.analysis.tags && ctx.analysis.tags.includes('scope:out-of-scope'))) return html;
+  if (isServe && config.seo && config.seo.strictEquivalence) return html;
   const applyContent = !isServe || config.transform.applyOnServe;
   let out = html;
 
@@ -33,7 +35,8 @@ function transformHtml(html, ctx) {
     }
   }
 
-  if (ctx.tier === 'serve' && config.transform.probe && ctx.config.detectors.browser && ctx.config.detectors.browser.enabled) {
+  if (ctx.tier === 'serve' && (!ctx.privacy || ctx.privacy.probeAllowed) &&
+      config.transform.probe && ctx.config.detectors.browser && ctx.config.detectors.browser.enabled) {
     const probePath = ctx.config.detectors.browser.probePath;
     if (probePath && !out.includes('data-deartex-probe')) {
       const tag = `<script src="${escapeAttr(probePath)}" defer data-deartex-probe="1"></script>`;
@@ -57,6 +60,8 @@ function transformHeaders(headers, ctx) {
   }
   if (!ctx || typeof ctx !== 'object' || !ctx.config) return out;
   const { config } = ctx;
+  if (ctx.verifiedCrawler || (ctx.tier === 'serve' && config.seo && config.seo.strictEquivalence) ||
+      (ctx.analysis && ctx.analysis.tags && ctx.analysis.tags.includes('scope:out-of-scope'))) return out;
 
   const additions = [];
 

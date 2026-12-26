@@ -46,22 +46,37 @@ function sign(secret, data) {
   return hmacHex(keyBytes(secret), data);
 }
 
-function buildChallengeNonce(secret, { vid, uaHash = '', now = Date.now() }) {
+function buildChallengeNonce(secret, { vid, uaHash = '', now = Date.now(), difficulty } = {}) {
   const ts = now.toString(36);
-  const sig = sign(secret, `nonce:${ts}:${vid || ''}:${uaHash}`).slice(0, 24);
+  const hasDifficulty = Number.isInteger(difficulty) && difficulty >= 0 && difficulty <= 24;
+  const d = hasDifficulty ? String(difficulty) : null;
+  const sig = sign(secret, `nonce:${ts}:${d === null ? '' : `${d}:`}${vid || ''}:${uaHash}`).slice(0, 24);
+  if (d !== null) return `${ts}.${d}.${sig}`;
   return `${ts}.${sig}`;
 }
 
 function verifyChallengeNonce(nonce, secret, { vid, uaHash = '', now = Date.now(), nonceTtlMs = 5 * 60 * 1000 } = {}) {
   if (typeof nonce !== 'string') return false;
   const parts = nonce.split('.');
-  if (parts.length !== 2) return false;
-  const [ts36, sig] = parts;
+  if (parts.length !== 2 && parts.length !== 3) return false;
+  const [ts36, rawDifficulty, maybeSig] = parts;
+  const difficulty = parts.length === 3 ? Number(rawDifficulty) : null;
+  if (parts.length === 3 && (!/^(0|[1-9]\d?)$/.test(rawDifficulty) || !Number.isInteger(difficulty) || difficulty > 24)) return false;
+  const sig = parts.length === 3 ? maybeSig : rawDifficulty;
   const ts = parseInt(ts36, 36);
   if (!Number.isFinite(ts)) return false;
   if (now - ts > nonceTtlMs || ts - now > 60_000) return false;
-  const expected = sign(secret, `nonce:${ts36}:${vid || ''}:${uaHash}`).slice(0, 24);
+  const expected = sign(secret, `nonce:${ts36}:${difficulty === null ? '' : `${rawDifficulty}:`}${vid || ''}:${uaHash}`).slice(0, 24);
   return safeEqual(sig, expected);
+}
+
+function challengeNonceDifficulty(nonce) {
+  if (typeof nonce !== 'string') return null;
+  const parts = nonce.split('.');
+  if (parts.length !== 3) return null;
+  if (!/^(0|[1-9]\d?)$/.test(parts[1])) return null;
+  const difficulty = Number(parts[1]);
+  return Number.isInteger(difficulty) && difficulty >= 0 && difficulty <= 24 ? difficulty : null;
 }
 
 function base64urlEncode(value) {
@@ -117,6 +132,7 @@ module.exports = {
   hashIp,
   buildChallengeNonce,
   verifyChallengeNonce,
+  challengeNonceDifficulty,
   issueClearanceToken,
   verifyClearanceToken,
   keyBytes,

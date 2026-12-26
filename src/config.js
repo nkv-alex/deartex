@@ -97,6 +97,38 @@ const DEFAULTS = {
     nonceTtlMs: 5 * 60 * 1000,
     bindUserAgent: true,
     bindIp: false,
+    saveDataDifficulty: 6,
+    mobileMaxDifficulty: 8,
+    maxPowBudgetMs: 2500,
+  },
+
+  seo: {
+    enabled: true,
+    verifyDns: false,
+    dnsTimeoutMs: 1500,
+    cacheTtlMs: 60 * 60 * 1000,
+    negativeCacheTtlMs: 5 * 60 * 1000,
+    extraCidrs: [],
+    extraDomains: [],
+    strictEquivalence: false,
+  },
+
+  privacy: {
+    enabled: true,
+    requireConsent: false,
+    consentCookie: 'deartex_consent',
+    consentTtlMs: 180 * 24 * 60 * 60 * 1000,
+    consentPath: '/__deartex/consent',
+    respectGpc: true,
+    minimizeFingerprinting: true,
+  },
+
+  scope: {
+    requireAttestation: false,
+    attestOwnership: false,
+    allowedHosts: [],
+    onOutOfScope: 'passive',
+    thirdPartyPromptInjection: true,
   },
 
   transform: {
@@ -250,6 +282,14 @@ function resolveConfig(userConfig) {
   config.challenge.difficulty = Number.isFinite(difficulty)
     ? Math.max(0, Math.min(24, Math.floor(difficulty)))
     : DEFAULTS.challenge.difficulty;
+  for (const key of ['saveDataDifficulty', 'mobileMaxDifficulty']) {
+    const value = Number(config.challenge[key]);
+    config.challenge[key] = Number.isFinite(value) ? Math.max(0, Math.min(24, Math.floor(value))) : DEFAULTS.challenge[key];
+  }
+  const powBudgetMs = Number(config.challenge.maxPowBudgetMs);
+  config.challenge.maxPowBudgetMs = Number.isFinite(powBudgetMs)
+    ? Math.max(0, Math.min(30_000, Math.floor(powBudgetMs)))
+    : DEFAULTS.challenge.maxPowBudgetMs;
 
   // Decoy status must be a valid HTTP status.
   const status = Number(config.decoy.status);
@@ -287,6 +327,13 @@ function resolveConfig(userConfig) {
   if (!Array.isArray(config.detectors.aiInput.extraPatterns)) config.detectors.aiInput.extraPatterns = [];
   if (!Array.isArray(config.promptInjection.languages)) config.promptInjection.languages = ['en'];
   if (!Array.isArray(config.metadata.extraMeta)) config.metadata.extraMeta = [];
+  for (const key of ['extraCidrs', 'extraDomains']) {
+    if (!Array.isArray(config.seo[key])) config.seo[key] = [];
+  }
+  config.seo.dnsTimeoutMs = Math.max(50, Math.min(10_000, Number(config.seo.dnsTimeoutMs) || DEFAULTS.seo.dnsTimeoutMs));
+  config.seo.cacheTtlMs = Math.max(1000, Number(config.seo.cacheTtlMs) || DEFAULTS.seo.cacheTtlMs);
+  config.seo.negativeCacheTtlMs = Math.max(1000, Number(config.seo.negativeCacheTtlMs) || DEFAULTS.seo.negativeCacheTtlMs);
+  if (!Array.isArray(config.scope.allowedHosts)) config.scope.allowedHosts = [];
   return config;
 }
 

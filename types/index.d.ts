@@ -67,6 +67,33 @@ declare namespace deartex {
     allowed: boolean;
     forced: boolean;
     handshakeSource: string;
+    privacy: PrivacyState;
+    verifiedCrawler?: CrawlerVerification;
+  }
+
+  interface PrivacyState {
+    probeAllowed: boolean;
+    fingerprintingAllowed: boolean;
+    respectGpc: boolean;
+    consented: boolean;
+    minimalSignals: boolean;
+    difficulty: number;
+    powBudgetMs: number;
+  }
+
+  interface CrawlerVerification {
+    verified: boolean;
+    crawler: string | null;
+    method: 'cidr' | 'rdns+forward' | null;
+    range?: string;
+    ptr?: string;
+  }
+
+  interface VerifiedCrawler {
+    name: string;
+    cidrs: string[];
+    uaPatterns: RegExp[];
+    dnsSuffixes: string[];
   }
 
   interface Context {
@@ -78,6 +105,9 @@ declare namespace deartex {
     now: number;
     tier: Tier;
     analysis: Analysis;
+    privacy: PrivacyState;
+    scope: { allowPromptInjection: boolean };
+    verifiedCrawler?: CrawlerVerification;
     createRng(salt?: string): () => number;
     randomId(prefix?: string): string;
   }
@@ -170,6 +200,35 @@ declare namespace deartex {
       nonceTtlMs?: number;
       bindUserAgent?: boolean;
       bindIp?: boolean;
+      saveDataDifficulty?: number;
+      mobileMaxDifficulty?: number;
+      maxPowBudgetMs?: number;
+    };
+    seo?: {
+      enabled?: boolean;
+      verifyDns?: boolean;
+      dnsTimeoutMs?: number;
+      cacheTtlMs?: number;
+      negativeCacheTtlMs?: number;
+      extraCidrs?: string[];
+      extraDomains?: string[];
+      strictEquivalence?: boolean;
+    };
+    privacy?: {
+      enabled?: boolean;
+      requireConsent?: boolean;
+      consentCookie?: string;
+      consentTtlMs?: number;
+      consentPath?: string;
+      respectGpc?: boolean;
+      minimizeFingerprinting?: boolean;
+    };
+    scope?: {
+      requireAttestation?: boolean;
+      attestOwnership?: boolean;
+      allowedHosts?: string[];
+      onOutOfScope?: 'passive' | 'error';
+      thirdPartyPromptInjection?: boolean;
     };
     transform?: {
       html?: boolean;
@@ -221,6 +280,9 @@ declare namespace deartex {
     __generatedSecret?: boolean;
     detectors: Required<NonNullable<Config['detectors']>>;
     challenge: Required<NonNullable<Config['challenge']>>;
+    seo: Required<NonNullable<Config['seo']>>;
+    privacy: Required<NonNullable<Config['privacy']>>;
+    scope: Required<NonNullable<Config['scope']>>;
     transform: Required<NonNullable<Config['transform']>>;
     metadata: Required<NonNullable<Config['metadata']>>;
     promptInjection: Required<NonNullable<Config['promptInjection']>>;
@@ -237,6 +299,7 @@ declare namespace deartex {
     skipAllow?: boolean;
     extraTags?: string[];
     extraReasons?: string[];
+    verifiedCrawler?: CrawlerVerification;
   }
 
   interface BuiltResponse {
@@ -286,12 +349,14 @@ declare namespace deartex {
     issueChallenge(ctx: Context): ChallengeResult;
     handleVerify(profile: RequestProfile, body: Record<string, unknown>): VerifyResult;
     handleBeacon(profile: RequestProfile, body: Record<string, unknown>): BeaconResult;
+    handleConsent(profile: RequestProfile, body: Record<string, unknown>): { ok: boolean; reason?: string; cookie?: string };
+    isHostAllowed(host: string): boolean;
     transformHtml(html: string, ctx: Context): string;
     transformHeaders(headers: Record<string, unknown>, ctx: Context): Record<string, unknown>;
     buildDecoyResponse(ctx: Context, options?: { json?: boolean }): BuiltResponse;
     buildChallengeResponse(ctx: Context, challenge: Record<string, unknown>): BuiltResponse;
-    probeScript(): string;
-    challengeScript(): string;
+    probeScript(ctx?: Pick<Context, 'privacy'>): string;
+    challengeScript(ctx?: Pick<Context, 'privacy'>): string;
     emit(event: Record<string, unknown>): void;
     getMetrics(): Record<string, number>;
     reset(): void;
@@ -307,6 +372,7 @@ declare namespace deartex {
     issueChallenge: Core['issueChallenge'];
     handleVerify: Core['handleVerify'];
     handleBeacon: Core['handleBeacon'];
+    handleConsent: Core['handleConsent'];
     transformHtml: Core['transformHtml'];
     transformHeaders: Core['transformHeaders'];
     buildDecoyResponse: Core['buildDecoyResponse'];
@@ -329,13 +395,41 @@ declare namespace deartex {
   const challenge: {
     fnv1a32(input: string): number;
     verifyPow(nonce: string, answer: string | number, difficulty: number): boolean;
+    buildChallengeNonce(secret: string | Buffer, payload: Record<string, unknown>): string;
+    verifyChallengeNonce(nonce: string, secret: string | Buffer, options?: Record<string, unknown>): boolean;
+    challengeNonceDifficulty(nonce: string): number | null;
     solvePow(nonce: string, difficulty: number, maxIterations?: number): number | null;
     issueClearanceToken(secret: string | Buffer, payload: Record<string, unknown>): string;
     verifyClearanceToken(token: string, secret: string | Buffer, options?: Record<string, unknown>): { valid: boolean; reason?: string; payload?: Record<string, unknown> };
     [key: string]: unknown;
   };
+  const seo: {
+    VERIFIED_CRAWLERS: VerifiedCrawler[];
+    isInVerifiedRange(ip: string, config?: Config['seo']): { verified: boolean; crawler: string | null; range: string | null };
+    matchesCrawlerUserAgent(userAgent: string, config?: Config['seo']): VerifiedCrawler | null;
+    verifyCrawlerSync(request: { ip: string; userAgent: string }, config?: Config['seo']): CrawlerVerification;
+    verifyCrawlerDns(
+      request: { ip: string; userAgent: string },
+      config?: Config['seo'],
+      resolver?: {
+        reverse(ip: string): Promise<string[]>;
+        resolve4(host: string): Promise<string[]>;
+        resolve6(host: string): Promise<string[]>;
+      }
+    ): Promise<CrawlerVerification>;
+    createCrawlerCache(ttlMs: number, negativeTtlMs: number): { get(key: string): CrawlerVerification | null; set(key: string, value: CrawlerVerification): void; clear(): void };
+  };
+  const privacy: {
+    hasConsent(profile: RequestProfile, config: ResolvedConfig): boolean;
+    respectsGpc(profile: RequestProfile, config: ResolvedConfig): boolean;
+    evaluatePrivacy(profile: RequestProfile, config: ResolvedConfig): PrivacyState;
+    serializeConsentCookie(config: ResolvedConfig, profile: RequestProfile, value?: 'granted' | 'revoked'): string;
+  };
   const transformers: Record<string, unknown>;
-  const clientScripts: { buildProbeScript(config: ResolvedConfig): string; buildChallengeScript(config: ResolvedConfig): string };
+  const clientScripts: {
+    buildProbeScript(config: ResolvedConfig, options?: { minimal?: boolean }): string;
+    buildChallengeScript(config: ResolvedConfig, options?: { minimal?: boolean; difficulty?: number; powBudgetMs?: number }): string;
+  };
   const detectors: {
     webfetch: Detector;
     curlJs: Detector;

@@ -236,6 +236,18 @@ function evaluateBrowserSignals(signals, profile, config) {
     const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
     const str = (value) => (typeof value === 'string' ? value : '');
 
+    const privacy = config && config.privacy || {};
+    const hasConsent = p.cookies && p.cookies[privacy.consentCookie || 'deartex_consent'] === 'granted';
+    const gpc = privacy.respectGpc !== false &&
+      (h(headers, 'sec-gpc').trim() === '1' || h(headers, 'dnt').trim() === '1');
+    if (privacy.enabled !== false && privacy.minimizeFingerprinting !== false && !hasConsent || gpc) {
+      if (signals.webdriver === true) add(70, 'signal:webdriver', 'navigator.webdriver is true');
+      if (num(signals.languages) === 0) add(20, 'signal:no-languages', 'navigator.languages is empty');
+      out.points = Math.min(100, Math.round(points * 100) / 100);
+      out.flagged = out.points >= threshold;
+      return out;
+    }
+
     // 1) Direct automation flags.
     if (signals.webdriver === true) {
       add(70, 'signal:webdriver', 'navigator.webdriver is true');

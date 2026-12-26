@@ -513,7 +513,7 @@ test('html: levels increase size and counts (light < standard < aggressive)', ()
   });
 
   const l = stats(light);
-  assert.equal(l.comments, 1);
+  assert.equal(l.comments, 2);
   assert.equal(l.nav, 2);
   assert.equal(l.api, 2);
   assert.equal(l.rows, 2, 'round(4/2)');
@@ -524,7 +524,7 @@ test('html: levels increase size and counts (light < standard < aggressive)', ()
   assert.equal(light.includes('<form '), false);
 
   const s = stats(standard);
-  assert.equal(s.comments, 2);
+  assert.equal(s.comments, 3);
   assert.equal(s.nav, 3);
   assert.equal(s.api, 4);
   assert.equal(s.rows, 4);
@@ -535,7 +535,7 @@ test('html: levels increase size and counts (light < standard < aggressive)', ()
   assert.equal(standard.includes('data-deartex="decoy-template-api"'), false);
 
   const a = stats(aggressive);
-  assert.equal(a.comments, 2);
+  assert.equal(a.comments, 3);
   assert.equal(a.nav, 4);
   assert.equal(a.api, 6);
   assert.equal(a.rows, 8, 'max(6, fakeRecords+4)');

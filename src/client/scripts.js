@@ -30,6 +30,17 @@
 function collectSignals(ctx) {
   var errors = 0;
   var c = ctx && typeof ctx === 'object' ? ctx : {};
+  if (c.minimal === true) {
+    var minimal = { webdriver: false, languages: 0, pointerMoved: c.pointerMoved === true, dwellMs: 0, scriptErrors: 0 };
+    try { minimal.webdriver = navigator.webdriver === true; } catch (e) { errors += 1; }
+    try {
+      minimal.languages = navigator.languages && typeof navigator.languages.length === 'number' ? navigator.languages.length : 0;
+    } catch (e) { errors += 1; }
+    var minimalStartedAt = typeof c.startedAt === 'number' && isFinite(c.startedAt) ? c.startedAt : Date.now();
+    minimal.dwellMs = Math.max(0, Date.now() - minimalStartedAt);
+    minimal.scriptErrors = errors + (typeof c.scriptErrors === 'number' && isFinite(c.scriptErrors) ? c.scriptErrors : 0);
+    return minimal;
+  }
   var s = {
     webdriver: false,
     languages: 0,
@@ -191,7 +202,7 @@ function utf8Bytes(str) {
  * FNV-1a-32(utf8(nonce + ':' + answer)) < 2 ** (32 - difficulty).
  * Returns -1 when no answer is found within 50,000,000 attempts.
  */
-function solvePow(nonce, difficulty) {
+function solvePow(nonce, difficulty, budgetMs) {
   var d = Math.floor(Number(difficulty));
   if (!isFinite(d) || d < 0) d = 0;
   if (d > 32) d = 32;
@@ -203,8 +214,12 @@ function solvePow(nonce, difficulty) {
     h0 = Math.imul(h0, 0x01000193) >>> 0;
   }
   var MAX_ATTEMPTS = 50000000;
+  var budget = Number(budgetMs);
+  if (isFinite(budget) && budget <= 0) return -1;
+  var startedAt = Date.now();
   var digits = new Uint8Array(16);
   for (var answer = 0; answer < MAX_ATTEMPTS; answer += 1) {
+    if (answer % 1024 === 0 && isFinite(budget) && budget >= 0 && Date.now() - startedAt > budget) return -1;
     var x = answer;
     var len = 0;
     if (x === 0) {
@@ -275,12 +290,13 @@ function powSource() {
  * @param {object} config resolved deartex config
  * @returns {string} JavaScript source
  */
-function buildProbeScript(config) {
+function buildProbeScript(config, options = {}) {
   const cfg = getConfig(config);
   const browserCfg = cfg.detectors && cfg.detectors.browser && typeof cfg.detectors.browser === 'object'
     ? cfg.detectors.browser
     : {};
   const beaconUrl = resolveEndpoint(browserCfg.beaconPath, '/__deartex/beacon');
+  const minimal = options && options.minimal === true;
 
   const lines = [
     "(function () {",
@@ -288,7 +304,7 @@ function buildProbeScript(config) {
     "  if (window.__deartexProbe) return;",
     "  window.__deartexProbe = true;",
     `  var BEACON_URL = ${jsString(beaconUrl)};`,
-    "  var state = { pointerMoved: false, startedAt: Date.now(), scriptErrors: 0 };",
+    `  var state = { pointerMoved: false, startedAt: Date.now(), scriptErrors: 0, minimal: ${minimal} };`,
     "  var sent = false;",
     `  ${collectorSource()}`,
     "  function send() {",
@@ -342,18 +358,27 @@ function buildProbeScript(config) {
  * @param {object} config resolved deartex config
  * @returns {string} JavaScript source
  */
-function buildChallengeScript(config) {
+function buildChallengeScript(config, options = {}) {
   const cfg = getConfig(config);
   const challengeCfg = cfg.challenge && typeof cfg.challenge === 'object' ? cfg.challenge : {};
   const verifyUrl = resolveEndpoint(challengeCfg.verifyPath, '/__deartex/verify');
   const scriptPath = typeof challengeCfg.scriptPath === 'string' && challengeCfg.scriptPath ? challengeCfg.scriptPath : '/__deartex/challenge.js';
+  const minimal = options && options.minimal === true;
+  const configuredDifficulty = Number.isInteger(options && options.difficulty)
+    ? Math.max(0, Math.min(24, options.difficulty))
+    : Number.isInteger(challengeCfg.difficulty) ? challengeCfg.difficulty : 0;
+  const powBudgetMs = Number.isFinite(Number(options && options.powBudgetMs))
+    ? Math.max(0, Number(options.powBudgetMs))
+    : 2500;
 
   const lines = [
     "(function () {",
     "  'use strict';",
     `  var VERIFY_URL = ${jsString(verifyUrl)};`,
     `  var SCRIPT_PATH = ${jsString(scriptPath)};`,
-    "  var state = { pointerMoved: false, startedAt: Date.now(), scriptErrors: 0 };",
+    `  var DEFAULT_DIFFICULTY = ${configuredDifficulty};`,
+    `  var POW_BUDGET_MS = ${powBudgetMs};`,
+    `  var state = { pointerMoved: false, startedAt: Date.now(), scriptErrors: 0, minimal: ${minimal} };`,
     `  ${collectorSource()}`,
     `  ${powSource()}`,
     "  function reloadPage() {",
@@ -389,7 +414,7 @@ function buildChallengeScript(config) {
     "      } catch (e3) { /* ignore */ }",
     "    }",
     "    var nonce = '';",
-    "    var difficulty = 0;",
+    "    var difficulty = DEFAULT_DIFFICULTY;",
     "    try {",
     "      var url = new URL(src || location.href, location.href);",
     "      nonce = url.searchParams.get('n') || '';",
@@ -401,8 +426,8 @@ function buildChallengeScript(config) {
     "  function submit(attempt) {",
     "    var params = readParams();",
     "    if (!params.nonce) { setStatus('Verification is unavailable. Please reload the page.'); return; }",
-    "    var answer = solvePow(params.nonce, params.difficulty);",
-    "    if (answer < 0) { setStatus('Verification is taking too long. Please reload the page.'); return; }",
+    "    var answer = solvePow(params.nonce, params.difficulty, POW_BUDGET_MS);",
+    "    if (answer < 0) { setStatus('Verification is taking too long. Please reload the page.'); reloadSoon(); return; }",
     "    var payload = { nonce: params.nonce, answer: answer, signals: collectSignals(state) };",
     "    var text;",
     "    try { text = JSON.stringify(payload); } catch (eJson) { setStatus('Verification failed. Please reload the page.'); return; }",
