@@ -1,0 +1,39 @@
+{
+  "name": "deartex",
+  "version": "0.1.0",
+  "description": "Defensive anti-agent middleware: detects automated scanners, headless browsers and AI web-fetch workers, then serves decoy content, metadata poisoning and prompt-injection payloads instead of the real page.",
+  "license": "MIT",
+  "main": "src/index.js",
+  "types": "types/index.d.ts",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "files": [
+    "src",
+    "types",
+    "examples",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "test:one": "node --test"
+  },
+  "keywords": [
+    "anti-bot",
+    "anti-scraping",
+    "ai-agents",
+    "prompt-injection",
+    "honeypot",
+    "webfetch",
+    "tls-fingerprint",
+    "ja3",
+    "ja4",
+    "artex",
+    "security",
+    "middleware",
+    "express"
+  ]
+}

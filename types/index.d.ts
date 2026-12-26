@@ -1,0 +1,349 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+declare namespace deartex {
+  type Tier = 'serve' | 'challenge' | 'decoy';
+  type HeadersMap = Record<string, string>;
+  type PathPattern = string | RegExp;
+
+  interface RequestProfile {
+    requestId: string;
+    method: string;
+    url: string;
+    path: string;
+    query: Record<string, string>;
+    queryString: string;
+    headers: Record<string, string>;
+    rawHeaders: string[];
+    headerOrder: string[];
+    httpVersion: string;
+    host: string;
+    ip: string;
+    proto: 'http' | 'https';
+    isTls: boolean;
+    userAgent: string;
+    cookies: Record<string, string>;
+    bodyText: string;
+    bodyJson: unknown;
+    handshake: {
+      tls: {
+        protocol: string | null;
+        cipher: string | null;
+        cipherVersion: string | null;
+        alpn: string | null;
+        sni: string | null;
+        reused: boolean | null;
+      } | null;
+      ja3: string | null;
+      ja3Hash: string | null;
+      ja4: string | null;
+      h2: { settings: Record<string, unknown> | null; hash: string | null } | null;
+      source: 'socket' | 'headers' | 'option' | 'none';
+    };
+  }
+
+  interface DetectorFinding {
+    detector: string;
+    points: number;
+    weight?: number;
+    weightedPoints?: number;
+    tags: string[];
+    reasons: string[];
+    classes: string[];
+    evidence: Record<string, unknown>;
+  }
+
+  interface Analysis {
+    requestId: string;
+    canary: string;
+    tier: Tier;
+    score: number;
+    tags: string[];
+    reasons: string[];
+    classes: string[];
+    detectors: Record<string, DetectorFinding>;
+    findings: Record<string, DetectorFinding>;
+    clearance: { valid: boolean; reason: string; exp?: number | null };
+    reputation: { flagged: boolean; reason?: string; until?: number } | null;
+    allowed: boolean;
+    forced: boolean;
+    handshakeSource: string;
+  }
+
+  interface Context {
+    profile: RequestProfile;
+    config: ResolvedConfig;
+    requestId: string;
+    canary: string;
+    origin: string;
+    now: number;
+    tier: Tier;
+    analysis: Analysis;
+    createRng(salt?: string): () => number;
+    randomId(prefix?: string): string;
+  }
+
+  interface BrowserSignals {
+    webdriver?: boolean;
+    languages?: number;
+    plugins?: number;
+    hasChrome?: boolean;
+    brands?: string[] | null;
+    brandVersions?: number[] | null;
+    mobile?: boolean | null;
+    platform?: string;
+    hardwareConcurrency?: number;
+    deviceMemory?: number;
+    touchPoints?: number;
+    outerWidth?: number;
+    outerHeight?: number;
+    innerWidth?: number;
+    innerHeight?: number;
+    screenWidth?: number;
+    screenHeight?: number;
+    screenDepth?: number;
+    webglVendor?: string;
+    webglRenderer?: string;
+    timezone?: string;
+    timezoneOffset?: number;
+    notificationPermission?: string | null;
+    outerEqualsInner?: boolean;
+    pointerMoved?: boolean;
+    dwellMs?: number;
+    scriptErrors?: number;
+    [key: string]: unknown;
+  }
+
+  interface BrowserSignalEvaluation {
+    points: number;
+    tags: string[];
+    reasons: string[];
+    flagged: boolean;
+  }
+
+  interface Detector {
+    name: string;
+    detect(profile: RequestProfile, config: ResolvedConfig, state: Record<string, unknown>): Partial<DetectorFinding>;
+    evaluateBrowserSignals?(signals: BrowserSignals, profile: RequestProfile, config: ResolvedConfig): BrowserSignalEvaluation;
+  }
+
+  interface Thresholds {
+    challenge: number;
+    decoy: number;
+  }
+
+  interface Config {
+    enabled?: boolean;
+    debug?: boolean;
+    identify?: boolean;
+    secret?: string | Buffer | null;
+    trustProxy?: boolean;
+    thresholds?: Partial<Thresholds>;
+    detectors?: {
+      webfetch?: { enabled?: boolean; weight?: number; extraUserAgents?: string[]; allowUserAgents?: string[] };
+      curlJs?: { enabled?: boolean; weight?: number };
+      browser?: {
+        enabled?: boolean;
+        weight?: number;
+        probePath?: string;
+        beaconPath?: string;
+        flagThreshold?: number;
+        reputationTtlMs?: number;
+      };
+      aiInput?: { enabled?: boolean; weight?: number; maxScanBytes?: number; extraPatterns?: Array<string | RegExp | { pattern: string | RegExp; points?: number }> };
+      handshake?: {
+        enabled?: boolean;
+        weight?: number;
+        trustHeaders?: boolean;
+        headerNames?: { ja3?: string; ja3Hash?: string; ja4?: string; h2?: string };
+        h2Profiles?: Record<string, Record<string, unknown>>;
+        fingerprintDb?: { ja3?: Record<string, unknown>; ja4?: Record<string, unknown> };
+      };
+    };
+    challenge?: {
+      enabled?: boolean;
+      cookieName?: string;
+      vidCookieName?: string;
+      scriptPath?: string;
+      verifyPath?: string;
+      difficulty?: number;
+      ttlMs?: number;
+      nonceTtlMs?: number;
+      bindUserAgent?: boolean;
+      bindIp?: boolean;
+    };
+    transform?: {
+      html?: boolean;
+      prompt?: boolean;
+      metadata?: boolean;
+      probe?: boolean;
+      applyOnServe?: boolean;
+      maxHtmlBytes?: number;
+    };
+    htmlInjection?: { level?: 'light' | 'standard' | 'aggressive' };
+    promptInjection?: {
+      enabled?: boolean;
+      intensity?: 'light' | 'standard' | 'aggressive';
+      languages?: string[];
+      canaryPrefix?: string;
+      honeypotPath?: string;
+      decoyHost?: string | null;
+      channels?: Record<string, boolean>;
+    };
+    metadata?: {
+      enabled?: boolean;
+      canaryPrefix?: string;
+      honeypotPath?: string;
+      jsonLd?: boolean;
+      metaTags?: boolean;
+      linkTags?: boolean;
+      headers?: boolean;
+      decoyHeaders?: Record<string, string>;
+      extraMeta?: Array<{ name: string; content: string }>;
+    };
+    decoy?: {
+      enabled?: boolean;
+      status?: number;
+      siteName?: string;
+      theme?: 'portal' | 'shop' | 'docs' | string;
+      fakeRecords?: number;
+      apiPrefix?: string;
+    };
+    tarpit?: { enabled?: boolean; minDelayMs?: number; maxDelayMs?: number };
+    reputation?: { enabled?: boolean; maxEntries?: number; ttlMs?: number };
+    exclusions?: { paths?: PathPattern[]; methods?: string[] };
+    allow?: { userAgents?: PathPattern[]; paths?: PathPattern[]; ips?: string[] };
+    onEvent?: ((event: Record<string, unknown>) => void) | null;
+  }
+
+  interface ResolvedConfig extends Required<Omit<Config, 'secret' | 'onEvent'>> {
+    secret: string;
+    onEvent: ((event: Record<string, unknown>) => void) | null;
+    __generatedSecret?: boolean;
+    detectors: Required<NonNullable<Config['detectors']>>;
+    challenge: Required<NonNullable<Config['challenge']>>;
+    transform: Required<NonNullable<Config['transform']>>;
+    metadata: Required<NonNullable<Config['metadata']>>;
+    promptInjection: Required<NonNullable<Config['promptInjection']>>;
+    decoy: Required<NonNullable<Config['decoy']>>;
+    thresholds: Thresholds;
+  }
+
+  interface AnalyzeOptions {
+    body?: unknown;
+    handshake?: Partial<RequestProfile['handshake']> & { h2?: unknown };
+    now?: number;
+    forceTier?: Tier;
+    requestId?: string;
+    skipAllow?: boolean;
+    extraTags?: string[];
+    extraReasons?: string[];
+  }
+
+  interface BuiltResponse {
+    status: number;
+    headers: Record<string, string | string[]>;
+    body: Buffer;
+    contentType: 'html' | 'json';
+  }
+
+  interface ChallengeResult extends BuiltResponse {
+    challenge: { nonce: string; difficulty: number; vid: string; vidIsNew: boolean; cookies: string[] };
+    cookies: string[];
+  }
+
+  interface VerifyResult {
+    ok: boolean;
+    status: number;
+    flagged?: boolean;
+    reason?: string;
+    token?: string;
+    cookie?: string;
+    cookies?: string[];
+    expiresAt?: number;
+    points?: number;
+    tags?: string[];
+    reasons?: string[];
+  }
+
+  interface BeaconResult {
+    ok: boolean;
+    flagged: boolean;
+    reason?: string;
+    points?: number;
+    tags?: string[];
+    reasons?: string[];
+  }
+
+  interface Core {
+    config: ResolvedConfig;
+    reputation: { flag(key: string, reason?: string, ttlMs?: number): void; get(key: string): unknown; isFlagged(key: string): boolean; unflag(key: string): void; clear(): void; readonly size: number };
+    metrics: Record<string, number>;
+    middleware: Middleware;
+    handle: Middleware;
+    analyze(req: IncomingMessage | Record<string, unknown>, options?: AnalyzeOptions): Context;
+    analyzeProfile(profile: RequestProfile, options?: AnalyzeOptions): Context;
+    buildProfile(req: IncomingMessage | Record<string, unknown>, options?: { body?: unknown; handshake?: unknown; requestId?: string }): RequestProfile;
+    issueChallenge(ctx: Context): ChallengeResult;
+    handleVerify(profile: RequestProfile, body: Record<string, unknown>): VerifyResult;
+    handleBeacon(profile: RequestProfile, body: Record<string, unknown>): BeaconResult;
+    transformHtml(html: string, ctx: Context): string;
+    transformHeaders(headers: Record<string, unknown>, ctx: Context): Record<string, unknown>;
+    buildDecoyResponse(ctx: Context, options?: { json?: boolean }): BuiltResponse;
+    buildChallengeResponse(ctx: Context, challenge: Record<string, unknown>): BuiltResponse;
+    probeScript(): string;
+    challengeScript(): string;
+    emit(event: Record<string, unknown>): void;
+    getMetrics(): Record<string, number>;
+    reset(): void;
+  }
+
+  interface Middleware {
+    (req: IncomingMessage, res: ServerResponse, next?: (err?: unknown) => void): void;
+    core: Core;
+    config: ResolvedConfig;
+    analyze: Core['analyze'];
+    analyzeProfile: Core['analyzeProfile'];
+    buildProfile: Core['buildProfile'];
+    issueChallenge: Core['issueChallenge'];
+    handleVerify: Core['handleVerify'];
+    handleBeacon: Core['handleBeacon'];
+    transformHtml: Core['transformHtml'];
+    transformHeaders: Core['transformHeaders'];
+    buildDecoyResponse: Core['buildDecoyResponse'];
+    reset(): void;
+    getMetrics(): Record<string, number>;
+  }
+}
+
+declare function deartex(userConfig?: deartex.Config): deartex.Middleware;
+
+declare namespace deartex {
+  function create(userConfig?: Config): Middleware;
+  function express(userConfig?: Config): Middleware;
+  function connect(userConfig?: Config): Middleware;
+  function createCore(userConfig?: Config): Core;
+  function resolveConfig(userConfig?: Config): ResolvedConfig;
+  function buildProfile(req: IncomingMessage | Record<string, unknown>, config: ResolvedConfig, options?: Record<string, unknown>): RequestProfile;
+  const DEFAULTS: Config;
+  const version: string;
+  const challenge: {
+    fnv1a32(input: string): number;
+    verifyPow(nonce: string, answer: string | number, difficulty: number): boolean;
+    solvePow(nonce: string, difficulty: number, maxIterations?: number): number | null;
+    issueClearanceToken(secret: string | Buffer, payload: Record<string, unknown>): string;
+    verifyClearanceToken(token: string, secret: string | Buffer, options?: Record<string, unknown>): { valid: boolean; reason?: string; payload?: Record<string, unknown> };
+    [key: string]: unknown;
+  };
+  const transformers: Record<string, unknown>;
+  const clientScripts: { buildProbeScript(config: ResolvedConfig): string; buildChallengeScript(config: ResolvedConfig): string };
+  const detectors: {
+    webfetch: Detector;
+    curlJs: Detector;
+    browser: Detector & { evaluateBrowserSignals(signals: BrowserSignals, profile: RequestProfile, config: ResolvedConfig): BrowserSignalEvaluation };
+    aiInput: Detector;
+    handshake: Detector;
+  };
+  const tlsFingerprint: Record<string, unknown>;
+}
+
+export = deartex;

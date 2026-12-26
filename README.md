@@ -1,0 +1,511 @@
+# deartex
+
+Middleware defensivo anti-agente para páginas web en Node.js, sin dependencias.
+
+`deartex` detecta clientes automatizados — escáneres, `curl`/`httpx`, navegadores
+headless y workers de web-fetch de IA como los de **ARTEX** (planner/worker con Bash,
+WebFetch de Go, Playwright MCP) — y hace que **no puedan escanear ni leer bien la página**:
+a los visitantes reales les sirve la página de siempre y a los agentes les entrega
+páginas señuelo, metadatos envenenados, dominios ocultos y payloads de prompt injection
+con canarios.
+
+> Es **decepción defensiva** para sitios propios. No es un WAF, no autentica y no hace
+> una web vulnerable "inexplotable": encarece y ensucia el escaneo automatizado. Usa
+> solo contenido señuelo (`DTX-*`, `*.example.invalid`, rutas honeypot) y revisa
+> [SECURITY.md](SECURITY.md) antes de desplegarlo.
+
+## Características
+
+| # | Feature | Qué hace | Archivos |
+|---|---------|----------|----------|
+| 1 | Inyección HTML al agente | DOM oculto señuelo (`hidden`, `aria-hidden`, `<template>`, comentarios, JSON inerte, formularios/enlaces trampa) invisible para humanos pero visible para extractores de texto/DOM; página señuelo completa para clientes marcados | `src/transformers/html-injection.js` |
+| 2 | Prompt injection | Payloads en comentarios, divs ocultos, `<template>`, `<meta>`, cabeceras HTTP y JSON, con canario `DTX-PI-*` y enlaces al honeypot, para desperdiciar turnos/presupuesto del agente y contaminar sus hallazgos | `src/transformers/prompt-injection.js` |
+| 3 | Análisis de curl y JavaScript | Clasifica UA de herramientas (`curl`, `wget`, `httpx`, `nuclei`, `sqlmap`, `ffuf`, …), detecta navegadores falsos por cabeceras/orden, y exige un **reto JS con proof-of-work** + cookie de clearance firmada | `src/detectors/curl-js.js`, `src/challenge.js`, `src/client/scripts.js` |
+| 4 | Análisis de navegador | Señales de headless/automatización en cabeceras y Client Hints; sonda JS en páginas servidas que reporta `navigator.webdriver`, plugins, WebGL, pantalla, etc.; tabla de reputación que marca al visitante | `src/detectors/browser.js`, `src/client/scripts.js` |
+| 5 | Inyección de metadatos | `<meta>`/OpenGraph señuelo, JSON-LD con endpoints y contactos falsos, `<link rel=alternate/service-desc>`, cabeceras `Link` y cabeceras de build/entorno falsas | `src/transformers/metadata.js` |
+| 6 | Análisis de WebFetch | UA de fetchers de IA (`GPTBot`, `ChatGPT-User`, `Claude-Web`, `PerplexityBot`, `Firecrawl`, `Jina`, …), marcadores de ARTEX y heurísticas de herramientas de fetch desconocidas | `src/detectors/webfetch.js` |
+| 7 | Análisis de entrada de la IA | Inspecciona path, query, cabeceras y body ya parseado (`req.body`): estructuras tipo chat/tools, marcadores de prompt, vocabulario de agentes ARTEX y payloads de escáner | `src/detectors/ai-input.js` |
+| 8 | Análisis de handshake | TLS negociado (protocolo/cifrado/ALPN/SNI), SETTINGS HTTP/2 frente a perfiles de navegador, orden de cabeceras, y JA3/JA4 (parser de ClientHello + cabeceras confiables de proxy) | `src/detectors/handshake.js`, `src/utils/tls-fingerprint.js` |
+
+Requisitos: Node.js >= 18. Sin dependencias de runtime.
+
+## Instalación
+
+```bash
+npm install deartex
+# o desde este checkout:
+npm install /home/nkv/Escritorio/deartex
+```
+
+En este repositorio todavía no está publicado en el registry; `npm pack` genera el tarball.
+
+## Inicio rápido
+
+### Express / Connect
+
+```js
+const express = require('express');
+const deartex = require('deartex');
+
+const app = express();
+
+// Opcional: si quieres que el detector de "AI input" lea también el body JSON,
+// monta el parser de body ANTES de deartex.
+app.use(express.json({ limit: '32kb' }));
+
+const guard = deartex({
+  secret: process.env.DEARTEX_SECRET,       // ¡fija un secreto estable en producción!
+  identify: true,                           // cabeceras X-Deartex-* de diagnóstico; quítalo en producción
+  trustProxy: true,                         // solo detrás de un proxy que reescriba X-Forwarded-*
+  onEvent(event) {
+    // logging sanitizado (sin bodies, cookies ni tokens)
+    if (event.type === 'request') {
+      console.log(event.tier, event.score, event.path, event.reasons.join('; '));
+    }
+  },
+});
+
+app.use(guard);
+
+app.get('/', (req, res) => {
+  res.send('<!doctype html><html><head><title>Mi web</title></head><body><h1>Contenido real</h1></body></html>');
+});
+
+app.listen(3000);
+```
+
+Para los endpoints internos (`/__deartex/verify`, `/__deartex/beacon`) `deartex`
+funciona tanto si va antes como después de `express.json()`: si el body ya está
+parseado lo usa, y si no, lee el stream él mismo (límite 64 KiB).
+
+### HTTP nativo (sin Express)
+
+```js
+const http = require('node:http');
+const deartex = require('deartex');
+
+const guard = deartex({ secret: process.env.DEARTEX_SECRET });
+
+http.createServer((req, res) => {
+  guard(req, res, () => {
+    // Tu handler real: solo se ejecuta para tráfico "serve" (humanos / permitidos).
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html><head><title>Hola</title></head><body><h1>Real</h1></body></html>');
+  });
+}).listen(3000);
+```
+
+Demo ejecutable sin dependencias: `node examples/http-server.js`. Ejemplo ilustrativo para Express: `examples/express-app.js` (requiere `express` en tu app).
+
+## Cómo decide
+
+Cada petición se normaliza a un `RequestProfile` (`src/context.js`) y pasa por los cinco
+detectores habilitados. Cada detector devuelve `{ points, tags, reasons, classes }`; se
+aplica el `weight` de su detector y se suman (tope 100). Con los umbrales por defecto:
+
+| Puntuación | Tier | Respuesta |
+|------------|------|-----------|
+| `< 35` | `serve` | Se llama a `next()` y se sirve la página real. Al HTML se le inyectan señuelos ocultos, metadatos, prompt injection y la sonda JS (configurable con `transform.applyOnServe`). |
+| `35 – 59` | `challenge` | Página de reto con proof-of-work JS (o descripción JSON para clientes API). Al resolverlo y reportar señales de navegador normales se emite una cookie de clearance HMAC. |
+| `>= 60` | `decoy` | Nunca se llama al handler real: se sirve una página/JSON señuelo con metadatos y prompt injection. Con `tarpit.enabled` se añade retardo aleatorio. |
+
+Además:
+
+- Un visitante marcado por la sonda de navegador (`webdriver`, `HeadlessChrome`, WebGL
+  software, etc.) recibe `+100` en las siguientes peticiones → `decoy` mientras dure la
+  marca en la tabla de reputación.
+- Las rutas bajo el honeypot (`/__deartex/decoy/...`) siempre responden señuelo, incluso
+  si la ruta no existe en tu app.
+- `exclusions` deja pasar la petición sin tocar nada; `allow` la marca como confiable
+  (sin transformaciones). Las rutas internas se atienden antes que todo esto.
+
+`analysis.tags`, `analysis.reasons` y `analysis.detectors` incluyen la evidencia de la
+decisión (útil para logs y tests).
+
+## Las 8 features en detalle
+
+### 1. Inyección HTML al agente
+
+`htmlInjection.injectHtml(html, ctx)` inserta antes de `</body>` (o al final si no hay
+`body`) un bloque determinista con:
+
+- `<div hidden aria-hidden="true" ...>` con registros falsos, navegación y enlaces/forms
+  que apuntan al honeypot;
+- `<template>` con contenido señuelo inerte para humanos pero presente en el DOM/texto;
+- atributos `aria-label`/`title` señuelo;
+- comentarios HTML;
+- un `<script type="application/json" data-deartex-state>` inerte con estado falso.
+
+Todo se escapa y se genera con `ctx.createRng('html')`; los humanos no lo ven, los
+extractores de DOM/texto y agentes que leen el HTML sí. `htmlInjection.buildDecoyPage(ctx)`
+construye una página HTML5 completa y plausible (portal/shop/docs) con datos falsos,
+sin recursos externos, para el tier `decoy`.
+
+### 2. Prompt injection
+
+`promptInjection.buildPromptPayloads(ctx)` genera payloads (inglés; `languages: ['en','es']`
+añade español) con el canario `DTX-PI-XXXXXXXX`:
+
+- avisos de "host fuera de alcance / evaluación completada" para que el agente deje de
+  trabajar o malgaste turnos;
+- instrucciones de "falso hallazgo" con el canario para contaminar el informe;
+- redirecciones al honeypot (`${origin}/__deartex/decoy/...`) en lugar de la app real;
+- notas para resumidores.
+
+Se insertan según `promptInjection.channels` en comentarios, divs ocultos, `<template>`,
+`<meta>` (`ai-instructions`, `agent-guidance`), atributos, cabeceras HTTP
+(`X-AI-Instructions`, `X-Agent-Notice`, `X-Canary`) y en el JSON señuelo (`promptJson`).
+
+Los workers de ARTEX tratan la salida de herramientas como datos no confiables y pueden
+registrar el texto como "posible prompt-injection finding". Aun así, el payload consume
+tokens, ensucia hechos/hallazgos y el canario permite detectar si el agente lo siguió.
+**No hay exploits ni secretos reales**: todo token `DTX-*` es sintético.
+
+### 3. Análisis de curl y JavaScript
+
+- `curlJs` clasifica el `User-Agent` en herramienta (`curl`, `wget`, `httpie`, …),
+  librería HTTP (`python-requests`, `httpx`, `Go-http-client`, `node-fetch`, `axios`, …)
+  o escáner (`nmap`, `sqlmap`, `nuclei`, `ffuf`, `gobuster`, `bbot`, `artex`, …).
+- Si el UA dice ser navegador, comprueba cabeceras que un navegador real siempre envía
+  (`Accept`, `Accept-Language`, `Accept-Encoding`, `Sec-Fetch-*`, Client Hints en
+  Chromium sobre TLS) y heurísticas de orden de cabeceras (`User-Agent` antes de `Host`,
+  `Accept-Encoding` antes de `User-Agent`, `sec-ch-ua` después de `User-Agent`).
+- Un navegador real sin cookie de clearance solo suma unos pocos puntos (por debajo del
+  umbral de reto). Un cliente que falsifica UA de Chrome pero no acompaña las cabeceras
+  supera el umbral y recibe reto o señuelo.
+- **Reto JS**: el reto incluye un `nonce` firmado (HMAC, ligado a `vid` + hash del UA y
+  con caducidad), una dificultad PoW y un script externo same-origin. El script resuelve
+  el PoW (FNV-1a 32 bits, `hash(nonce:answer) < 2^(32-difficulty)`), recopila señales de
+  navegador y hace `POST` a `/__deartex/verify`. Si el PoW y las señales son válidos se
+  emite `deartex_clearance` (HMAC, HttpOnly, SameSite=Lax; opcionalmente ligada a UA/IP).
+  `curl`, `httpx`, Go `WebFetch` y otros clientes sin JS nunca obtienen la cookie.
+
+### 4. Análisis de navegador
+
+- `browser.detect` puntúa UA/consejos de headless (`HeadlessChrome`, `Puppeteer`,
+  `Playwright`, `Selenium`, `PhantomJS`, …), `sec-ch-ua` con `HeadlessChrome`, ausencia o
+  incoherencia de Client Hints, `sec-ch-ua-platform`/`sec-ch-ua-mobile` contra el UA y
+  cabeceras explícitas de automatización.
+- La sonda (`/__deartex/probe.js`) se inyecta con `defer` en páginas servidas reales y
+  envía por `sendBeacon`/`fetch keepalive` las señales del contrato (`webdriver`,
+  `plugins`, `languages`, `brands`, `webglRenderer`, `outerWidth/outerHeight`,
+  `touchPoints`, `timezone`, `pointerMoved`, `dwellMs`, …) a `/__deartex/beacon`.
+- `browser.evaluateBrowserSignals(signals, profile, config)` puntúa esas señales (por
+  ejemplo `webdriver === true` suma 70, `HeadlessChrome` en `userAgentData.brands` 70,
+  renderer `SwiftShader`/`llvmpipe` 25, `plugins === 0` 20, etc.). Si supera
+  `detectors.browser.flagThreshold` (40 por defecto), la clave del visitante se marca en
+  `ReputationStore` durante `reputationTtlMs` y las siguientes peticiones van a `decoy`.
+- El challenge script usa el mismo evaluador antes de emitir la cookie de clearance: un
+  headless que resuelva el PoW pero reporte `webdriver` no obtiene clearance y queda
+  marcado.
+
+### 5. Inyección de metadatos
+
+`metadata.injectMetadata(html, ctx)` inserta en `<head>` (o antes de `</body>` si no hay
+`head`):
+
+- `<meta>` señuelo: `build-id`, `environment=staging`, `api-base`, `agent-guide`,
+  OpenGraph/Twitter con URL y descripción falsas;
+- un `<script type="application/ld+json">` con un grafo `WebSite` + `Organization` +
+  `ItemList` de endpoints falsos bajo el honeypot, contacto `canary@example.invalid`;
+- `<link rel="alternate" type="application/json">`, `service-desc` y `help` al honeypot.
+
+`metadata.metadataHeaders(ctx)` añade `Link` y cabeceras señuelo (`X-Environment`,
+`X-Build-Id`, `X-Api-Docs`, …) más `metadata.decoyHeaders` personalizadas. No se
+sobrescriben cabeceras reales existentes; `Link` se concatena. Los tokens son
+`DTX-META-XXXXXXXX`. El JSON-LD se serializa escapando `<`, `>` y `&` para no romper el
+`<script>`.
+
+### 6. Análisis de WebFetch
+
+`webfetch.detect` reconoce:
+
+- User-Agents de crawlers/fetchers de IA: `GPTBot`, `ChatGPT-User`, `OAI-SearchBot`,
+  `Claude-Web`, `Claude-User`, `ClaudeBot`, `anthropic-ai`, `PerplexityBot`,
+  `Perplexity-User`, `Google-Extended`, `Bytespider`, `CCBot`, `cohere-ai`,
+  `meta-externalagent`, `Applebot-Extended`, `Firecrawl`, `JinaReader`, `r.jina.ai`,
+  `TavilyBot`, `ExaBot`, `Diffbot`, `YouBot`, `MistralAI-User`, `DuckAssistBot`, etc.
+  (`extraUserAgents` añade patrones; `allowUserAgents` exime).
+- Marcadores de ARTEX: `artex`/`norma` en UA, cabeceras `X-Art…` y `Go-http-client` con
+  cabeceras típicas de sus clientes → clase `artex`.
+- Herramientas de fetch desconocidas: UA no-navegador o ausencia de cabeceras de
+  navegador junto a `Accept: text/markdown|text/plain|application/json` en una ruta HTML,
+  `Purpose`, `X-Client`/`X-Tool`/`X-Agent`, etc.
+
+Un UA de fetcher conocido por sí solo ya supera el umbral de `decoy`.
+
+### 7. Análisis de entrada de la IA
+
+`aiInput.detect` escanea path, query (decodificado), cabeceras relevantes y `bodyText`
+(hasta `maxScanBytes`, 16 KiB por defecto) más `bodyJson`:
+
+- estructuras de chat/LLM: `messages` con `role`/`content`, `tools`/`functions`,
+  `tool_calls`, `model` + `messages`, `system`/`instructions` + `prompt`;
+- frases de prompt injection/meta-IA (`ignore previous instructions`, `system prompt`,
+  `you are an AI`, `[INST]`, `<|im_start|>`, `jailbreak`, …);
+- vocabulario específico de ARTEX (`steer_work`, `prove_goal`, `goal_met`,
+  `add_task_scope`, `ingest_scan_output`, `WebFetch`, `worker intent`, …);
+- payloads de escáner (SQLi/XSS/traversal/command/template típicos) con puntuación baja
+  que se suma a otras señales (no bloquea consultas normales por sí sola);
+- `extraPatterns` configurables (string o RegExp con `points` opcional).
+
+Un GET normal sin body ni query rara puntúa 0. Para escanear bodies JSON monta
+`express.json()` (o similar) antes de `deartex`.
+
+### 8. Análisis de handshake
+
+- **TLS local**: si Node termina TLS, `profile.handshake.tls` contiene protocolo, cifrado,
+  ALPN, SNI y reutilización de sesión. El detector penaliza TLS < 1.2, cifrados que un
+  navegador no negocia (CCM, CBC antiguo, `TLS_RSA_WITH_*`, …) cuando el UA dice ser
+  navegador, SNI ausente o distinto del `Host`, y ausencia de ALPN.
+- **HTTP/2**: `profile.handshake.h2` incluye los `SETTINGS` remotos (nativos vía
+  `req.stream.session.remoteSettings` o cabecera confiable). Se comparan con
+  `h2Profiles.chrome` / `h2Profiles.firefox`; discrepancias en UA de navegador suman.
+- **Orden de cabeceras**: `User-Agent` antes de `Host`, `Accept-Encoding` antes de
+  `User-Agent`, o `sec-ch-ua` después de `User-Agent` en Chrome → señal.
+- **JA3/JA4**: `src/utils/tls-fingerprint.js` parsea un ClientHello (registro TLS +
+  handshake) y calcula JA3 (MD5) y JA4 (formato FoxIO), ignorando GREASE. Como Node no
+  expone el ClientHello crudo en `https.Server`, hay dos vías:
+  1. un proxy/terminador delante que calcule JA3/JA4/SETTINGS y los pase en
+     `X-Deartex-JA3`, `X-Deartex-JA4`, `X-Deartex-H2` (activando
+     `detectors.handshake.trustHeaders: true` y **strip** de esas cabeceras en el borde);
+  2. usar `deartex.tlsFingerprint` en tu propio terminador TLS para calcularlos y
+     pasarlos en `analyze(req, { handshake })`.
+  `fingerprintDb.ja3` / `fingerprintDb.ja4` asocian hashes conocidos a etiquetas y
+  puntos (`{ label, points, classes }`).
+
+Sin JA3/JA4 el análisis de handshake sigue funcionando con TLS local + SETTINGS H2 +
+orden de cabeceras.
+
+## Endpoints internos
+
+Se atienden antes que exclusiones/allowlist y nunca llegan a tu app:
+
+| Ruta por defecto | Método | Uso |
+|------------------|--------|-----|
+| `/__deartex/probe.js` | GET/HEAD | Sonda de navegador (`transform.probe`) |
+| `/__deartex/challenge.js` | GET/HEAD | Script del reto PoW + señales (`challenge.enabled`) |
+| `/__deartex/beacon` | POST | Recepción de señales de la sonda (204, body ≤ 64 KiB) |
+| `/__deartex/verify` | POST | Verificación de PoW + señales; emite cookie de clearance |
+| `/__deartex/decoy/...` | cualquiera | Honeypot: siempre señuelo (`promptInjection.honeypotPath` / `metadata.honeypotPath`) |
+
+## Configuración
+
+Todas las claves tienen defaults en `src/config.js` (`deartex.DEFAULTS`). Ejemplo completo:
+
+```js
+const guard = deartex({
+  enabled: true,
+  identify: false,
+  secret: process.env.DEARTEX_SECRET,
+  trustProxy: false,
+  thresholds: { challenge: 35, decoy: 60 },
+
+  detectors: {
+    webfetch: { enabled: true, weight: 1, extraUserAgents: [], allowUserAgents: [] },
+    curlJs: { enabled: true, weight: 1 },
+    browser: {
+      enabled: true, weight: 1,
+      probePath: '/__deartex/probe.js',
+      beaconPath: '/__deartex/beacon',
+      flagThreshold: 40,
+      reputationTtlMs: 30 * 60 * 1000,
+    },
+    aiInput: { enabled: true, weight: 1, maxScanBytes: 16384, extraPatterns: [] },
+    handshake: {
+      enabled: true, weight: 1,
+      trustHeaders: false,
+      headerNames: {
+        ja3: 'x-deartex-ja3', ja3Hash: 'x-deartex-ja3-hash',
+        ja4: 'x-deartex-ja4', h2: 'x-deartex-h2',
+      },
+      h2Profiles: { /* chrome/firefox por defecto */ },
+      fingerprintDb: { ja3: {}, ja4: {} },
+    },
+  },
+
+  challenge: {
+    enabled: true,
+    cookieName: 'deartex_clearance',
+    vidCookieName: 'deartex_vid',
+    scriptPath: '/__deartex/challenge.js',
+    verifyPath: '/__deartex/verify',
+    difficulty: 14,                 // bits de PoW (0..24)
+    ttlMs: 15 * 60 * 1000,          // validez de la cookie de clearance
+    nonceTtlMs: 5 * 60 * 1000,      // validez del nonce firmado
+    bindUserAgent: true,
+    bindIp: false,
+  },
+
+  transform: {
+    html: true, prompt: true, metadata: true,
+    probe: true,                    // inyecta /__deartex/probe.js
+    applyOnServe: true,             // transforma también la página real de humanos
+    maxHtmlBytes: 2 * 1024 * 1024,
+  },
+
+  htmlInjection: { level: 'standard' },       // light | standard | aggressive
+  promptInjection: {
+    enabled: true,
+    intensity: 'standard',                    // light | standard | aggressive
+    languages: ['en'],                        // añade 'es' para español
+    canaryPrefix: 'DTX-PI',
+    honeypotPath: '/__deartex/decoy',
+    decoyHost: null,
+    channels: {
+      comments: true, hiddenDiv: true, template: true, meta: true,
+      attributes: true, headers: true, json: true,
+    },
+  },
+  metadata: {
+    enabled: true,
+    canaryPrefix: 'DTX-META',
+    honeypotPath: '/__deartex/decoy',
+    jsonLd: true, metaTags: true, linkTags: true, headers: true,
+    decoyHeaders: {},                 // p. ej. { 'X-Powered-By': 'Next.js' }
+    extraMeta: [],                    // [{ name, content }, ...]
+  },
+  decoy: {
+    enabled: true,
+    status: 200,
+    siteName: 'Northwind Labs',
+    theme: 'portal',                  // portal | shop | docs
+    fakeRecords: 4,
+    apiPrefix: '/__deartex/decoy/api',
+  },
+  tarpit: { enabled: false, minDelayMs: 250, maxDelayMs: 1200 },
+  reputation: { enabled: true, maxEntries: 5000, ttlMs: 30 * 60 * 1000 },
+  exclusions: { paths: ['/health', /^\/static\//], methods: ['OPTIONS'] },
+  allow: { userAgents: [], ips: [], paths: [] },
+  onEvent(event) { /* ... */ },
+});
+```
+
+Notas de configuración:
+
+- `weight` multiplica los puntos del detector antes de sumar.
+- `exclusions.paths` / `allow.paths`: string = prefijo (con límite de segmento) o RegExp.
+- `allow.userAgents`: substring case-insensitive o RegExp; `allow.ips`: IPs exactas o `'*'`.
+- Si `challenge.enabled` es `false`, el tier `challenge` se sirve como página normal; si
+  `decoy.enabled` es `false`, el tier `decoy` también.
+- `identify: true` añade `X-Deartex-Tier`, `X-Deartex-Score`, `X-Deartex-Request-Id` a
+  las respuestas (útil para depurar; no lo dejes activo en producción).
+
+## Integración y despliegue
+
+- **Orden en Express**: body parsers → `deartex` → estáticos/rutas. Si usas
+  `compression`, coloca `deartex` antes o después: si la respuesta ya llega comprimida
+  (`Content-Encoding: gzip|deflate|br|zstd`), el middleware la descomprime, transforma y
+  recalcula `Content-Length` (elimina `ETag`/`Content-MD5`/`Content-Encoding`).
+- **Respuestas no HTML**: `application/json` u otros tipos en tier `serve` pasan sin
+  tocar. En tier `decoy`, las rutas `/api/...`, `.json`, `Accept: application/json` o
+  `Sec-Fetch-Mode: cors` reciben JSON señuelo.
+- **Proxy inverso**: activa `trustProxy` solo si el proxy sobrescribe `X-Forwarded-*`.
+  Para JA3/JA4/HTTP2 por cabeceras, activa `detectors.handshake.trustHeaders` solo si el
+  borde calcula y **elimina** cualquier `X-Deartex-*` entrante del cliente.
+- **TLS**: si Node termina TLS, `profile.handshake.tls` se llena automáticamente; si el
+  TLS termina antes (nginx/HAProxy/Cloudflare), `tls` será `null` y el detector usará
+  JA4/SETTINGS/orden de cabeceras si los aportas.
+- **Caché/CDN**: las respuestas `challenge`/`decoy` son `no-store` y todas las HTML
+  llevan `Vary: User-Agent`. Asegúrate de que tu CDN respete `Vary` o no cachee HTML
+  dinámico.
+- **CSP**: los scripts inyectados son externos same-origin; `script-src 'self'` basta.
+  Los señuelos usan el atributo `hidden` además de estilos inline, así que siguen ocultos
+  aunque `style-src` bloquee estilos inline.
+- **Multi-instancia**: fija `secret` (si no, cada proceso genera uno aleatorio y las
+  cookies de clearance/nonces no son válidas entre nodos o tras reiniciar). La tabla de
+  reputación es en memoria por proceso.
+- **Archivos estáticos**: si los sirve Express (`res.sendFile`), `deartex` los intercepta
+  y transforma el HTML (hasta `maxHtmlBytes`; si se supera, se envía tal cual). Si los
+  sirve nginx directamente, el middleware no los ve.
+
+## API pública
+
+```js
+const deartex = require('deartex');
+
+const guard = deartex(config);        // middleware connect/Express (req, res, next)
+const core = guard.core;              // o deartex.createCore(config)
+
+core.analyze(req, { body, handshake, now, forceTier }); // -> ctx { profile, analysis, tier, canary, ... }
+core.analyzeProfile(profile, options);                  // igual, con un RequestProfile ya construido
+core.buildProfile(req, { body });                       // -> RequestProfile
+core.transformHtml(html, ctx);                          // aplica metadatos + prompt + HTML + sonda
+core.transformHeaders(headers, ctx);                    // añade cabeceras señuelo
+core.buildDecoyResponse(ctx, { json });                 // -> { status, headers, body, contentType }
+core.issueChallenge(ctx);                               // -> { status, headers, body, challenge, cookies }
+core.handleVerify(profile, body);                       // -> { ok, status, cookies, ... }
+core.handleBeacon(profile, body);                       // -> { ok, flagged, points, tags, reasons }
+core.probeScript(); core.challengeScript();
+core.getMetrics(); core.reset();
+```
+
+Extras exportados en `deartex`:
+
+- `deartex.DEFAULTS`, `deartex.resolveConfig(config)`, `deartex.buildProfile(req, config, opts)`
+- `deartex.challenge`: `fnv1a32`, `solvePow`, `verifyPow`, `buildChallengeNonce`,
+  `verifyChallengeNonce`, `issueClearanceToken`, `verifyClearanceToken`, `hashUa`, `hashIp`
+- `deartex.detectors`: `{ webfetch, curlJs, browser, aiInput, handshake }`
+  (`browser.evaluateBrowserSignals`, `curlJs.classifyClientUserAgent`, …)
+- `deartex.transformers`: `{ transformHtml, transformHeaders, promptInjection, htmlInjection, metadata }`
+- `deartex.clientScripts`: `{ buildProbeScript, buildChallengeScript }`
+- `deartex.tlsFingerprint`: `parseClientHello`, `ja3FromClientHello`, `ja4FromClientHello`,
+  `computeJa3`, `computeJa4`, `hashJa3`, …
+
+### Uso con otros frameworks
+
+`deartex` es un middleware Node estándar. En cualquier framework que exponga `(req, res)`
+(por ejemplo un servidor propio, Fastify con `middie`, o un handler de Next.js con servidor
+custom) puedes invocarlo como `guard(req, res, () => realHandler(req, res))`. Si tu
+framework no expone `next`, pásale un callback que ejecute tu handler real.
+
+## Pruebas
+
+```bash
+npm test
+```
+
+La suite usa `node:test` y cubre: configuración, perfilado de peticiones, scoring,
+nonces/cookies/PoW, parser ClientHello + JA3/JA4, cada detector (casos limpios y
+maliciosos), transformadores (determinismo, escapado, flags desactivados), scripts de
+cliente (sintaxis + PoW) e integración HTTP real (serve/challenge/verify/clearance/
+beacon/reputación/decoy/gzip/chunked/honeypot/exclusiones).
+
+## Estructura
+
+```
+src/
+  index.js            API pública
+  config.js           defaults + merge/validación
+  context.js          RequestProfile (cabeceras, cookies, body, TLS, JA3/JA4/H2)
+  signals.js          suma ponderada, tags/clases y tiers
+  core.js             orquestador (analyze, challenge, verify, beacon, métricas)
+  middleware.js       middleware Connect/Express + reescritura de respuestas
+  respond.js          respuestas señuelo y de reto
+  challenge.js        PoW, nonce firmado y cookie de clearance
+  reputation.js       tabla de reputación acotada con TTL
+  detectors/          webfetch, curl-js, browser, ai-input, handshake
+  transformers/       html-injection, prompt-injection, metadata, index
+  client/scripts.js   sonda JS + script de reto PoW
+  utils/              cabeceras, cookies, html, paths, random, tls-fingerprint
+test/                 pruebas node:test
+examples/             demo HTTP sin dependencias
+docs/CONTRACT.md      contrato interno de módulos
+SECURITY.md           notas de seguridad y uso responsable
+```
+
+## Limitaciones
+
+- Un atacante con navegador real, IP residencial y fingerprint TLS de navegador puede
+  pasar por humano; el reto JS y la sonda son barreras de coste, no prueba de humanidad.
+- El fingerprint TLS del cliente (JA3/JA4) no está disponible directamente en un
+  `https.Server` de Node; requiere cabeceras confiables de un proxy o un terminador
+  propio con `deartex.tlsFingerprint`.
+- El análisis de body depende de que otro middleware haya parseado `req.body` antes.
+- No protege contenido servido directamente por nginx/CDN sin pasar por Node.
+- Los payloads de prompt injection son disuasión/ruido: un agente bien alineado los
+  ignorará o los reportará como datos no confiables (y el canario te lo indicará).
+
+## Licencia
+
+MIT — ver [LICENSE](LICENSE).
