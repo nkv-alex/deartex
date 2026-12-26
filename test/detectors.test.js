@@ -223,13 +223,13 @@ test('webfetch: allowUserAgents suppresses all UA-based points', () => {
 
 test('webfetch: ARTEX/Norma UA and x-artex headers score (and stack with Go client)', () => {
   const cases = [
-    ['ARTEX/1.0 (planner)', {}, 80, 'webfetch:artex-ua'],
-    ['Norma/0.9', {}, 80, 'webfetch:artex-ua'],
-    ['Mozilla/5.0 (compatible; NormaAgent/1.0)', {}, 80, 'webfetch:artex-ua'],
-    ['custom-client/1.0', { 'x-artex-worker': '1' }, 80, 'webfetch:artex-header'],
-    ['custom-client/1.0', { 'X-Norma-Intent': 'scan' }, 80, 'webfetch:artex-header'],
-    ['Go-http-client/1.1', { 'x-artex-worker': '1' }, 90, 'webfetch:artex-header'],
-    ['ARTEX/1.0', { 'x-artex-run': '7' }, 90, 'webfetch:artex-header'],
+    ['ARTEX/1.0 (planner)', {}, 100, 'webfetch:artex-ua'],
+    ['Norma/0.9', {}, 100, 'webfetch:artex-ua'],
+    ['Mozilla/5.0 (compatible; NormaAgent/1.0)', {}, 100, 'webfetch:artex-ua'],
+    ['custom-client/1.0', { 'x-artex-worker': '1' }, 100, 'webfetch:artex-header'],
+    ['custom-client/1.0', { 'X-Norma-Intent': 'scan' }, 100, 'webfetch:artex-header'],
+    ['Go-http-client/1.1', { 'x-artex-worker': '1' }, 100, 'webfetch:artex-header'],
+    ['ARTEX/1.0', { 'x-artex-run': '7' }, 100, 'webfetch:artex-header'],
   ];
   for (const [ua, headers, expected, tag] of cases) {
     const res = webfetch.detect(profile({ headers: { 'user-agent': ua, ...headers } }), cfg(), {});
@@ -238,6 +238,21 @@ test('webfetch: ARTEX/Norma UA and x-artex headers score (and stack with Go clie
     assert.ok(res.tags.includes(tag), res.tags.join(','));
     assert.ok(res.classes.includes('artex'));
   }
+
+  const allowlistedArtex = webfetch.detect(
+    profile({ headers: { 'user-agent': 'ARTEX/1.0' } }),
+    cfg({ detectors: { webfetch: { allowUserAgents: ['artex'] } } }),
+    {}
+  );
+  assert.equal(allowlistedArtex.points, 100);
+  assert.ok(allowlistedArtex.classes.includes('artex'));
+
+  const unrelatedHeader = webfetch.detect(
+    profile({ headers: { 'user-agent': 'custom-client/1.0', 'x-artexplanation': '1' } }),
+    cfg(),
+    {}
+  );
+  assert.equal(unrelatedHeader.classes.includes('artex'), false);
 
   // Go-http-client + JSON Accept + no browser headers = ARTEX-like worker (76)
   // on an API-like route (an HTML route would additionally add the 28-point

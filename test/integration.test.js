@@ -696,6 +696,29 @@ test('integration: verified search crawlers bypass honeypot decoys', async () =>
   });
 });
 
+test('integration: explicit ARTEX signatures force a decoy despite thresholds and detector weight', async () => {
+  const strictConfig = {
+    thresholds: { challenge: 100, decoy: 100 },
+    detectors: {
+      webfetch: { weight: 0 },
+      curlJs: { enabled: false },
+      browser: { enabled: false },
+      aiInput: { enabled: false },
+      handshake: { enabled: false },
+    },
+  };
+  await withFixture(strictConfig, async ({ port }) => {
+    const response = await request(port, {
+      headers: { Host: 'app.example.test', 'User-Agent': 'ARTEX/1.0 (planner)' },
+    });
+
+    assert.equal(response.headers['x-deartex-tier'], 'decoy');
+    assert.ok(response.text.includes('Northwind Labs'));
+    assert.equal(response.text.includes(REAL_BODY_MARKER), false);
+    assert.ok(Number(response.headers['x-deartex-score']) < 100, 'decoy is forced independently of score');
+  });
+});
+
 test('integration: decoy JSON preference via /api path or application/json Accept', async () => {
   await withFixture({}, async ({ port }) => {
     // Under /api => JSON decoy even when Accept prefers HTML.

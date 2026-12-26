@@ -266,8 +266,15 @@ sobrescriben cabeceras reales existentes; `Link` se concatena. Los tokens son
   `meta-externalagent`, `Applebot-Extended`, `Firecrawl`, `JinaReader`, `r.jina.ai`,
   `TavilyBot`, `ExaBot`, `Diffbot`, `YouBot`, `MistralAI-User`, `DuckAssistBot`, etc.
   (`extraUserAgents` añade patrones; `allowUserAgents` exime).
-- Marcadores de ARTEX: `artex`/`norma` en UA, cabeceras `X-Art…` y `Go-http-client` con
-  cabeceras típicas de sus clientes → clase `artex`.
+- Marcadores explícitos de ARTEX/Norma en UA o cabeceras `X-Artex-*`/`X-Norma-*`
+  fuerzan el tier `decoy`, incluso si el detector tiene peso cero o el umbral es 100;
+  `allowUserAgents` no suprime estas firmas. `Go-http-client` con `Accept` JSON/`*/*`
+  y sin cabeceras de navegador se puntúa como worker ARTEX probable. Las excepciones
+  globales explícitas (`allow.ips`, `allow.userAgents` o `allow.paths`) siguen siendo
+  de confianza del operador.
+  El señuelo es una respuesta de engaño, no un bloqueo de red; las firmas HTTP pueden
+  falsificarse o eliminarse. Combínalo con autenticación, rate limiting y un WAF/ACL
+  en el borde para proteger recursos reales.
 - Herramientas de fetch desconocidas: UA no-navegador o ausencia de cabeceras de
   navegador junto a `Accept: text/markdown|text/plain|application/json` en una ruta HTML,
   `Purpose`, `X-Client`/`X-Tool`/`X-Agent`, etc.

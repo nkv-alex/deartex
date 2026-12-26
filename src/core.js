@@ -328,14 +328,24 @@ function createCore(userConfig) {
     const extraTags = [];
     const extraReasons = [];
     let extraPoints = 0;
+    const explicitArtex = findings.some((finding) =>
+      finding.detector === 'webfetch' &&
+      Array.isArray(finding.classes) &&
+      finding.classes.includes('artex')
+    );
     if (reputationState && reputationState.flagged) {
       extraPoints += 100;
       extraTags.push('reputation:flagged');
       extraReasons.push(`reputation flagged: ${reputationState.reason || 'automation'}`);
     }
+    if (explicitArtex) {
+      extraTags.push('artex:forced-decoy');
+      extraReasons.push('explicit ARTEX/Norma signature forced the decoy tier');
+    }
 
+    const forceTier = options.forceTier || (explicitArtex ? 'decoy' : undefined);
     const decision = combineFindings(findings, config, {
-      forceTier: options.forceTier,
+      forceTier,
       extraPoints,
       extraTags: extraTags.concat(Array.isArray(options.extraTags) ? options.extraTags : []),
       extraReasons: extraReasons.concat(Array.isArray(options.extraReasons) ? options.extraReasons : []),
@@ -355,7 +365,7 @@ function createCore(userConfig) {
       clearance: { valid: clearance.valid, reason: clearance.reason, exp: clearance.exp },
       reputation: reputationState ? { flagged: true, reason: reputationState.reason, until: reputationState.until } : null,
       allowed: false,
-      forced: Boolean(options.forceTier),
+      forced: Boolean(forceTier),
       handshakeSource: profile.handshake ? profile.handshake.source : 'none',
       privacy: ctx.privacy,
     };

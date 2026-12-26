@@ -268,9 +268,20 @@ function detect(profile, config, state) {
       }
     };
 
-    // 0) Per-detector allowlist: suppresses all UA-based points for matching substrings.
+    const uaArtex = ARTEX_UA_RE.test(ua);
+    const uaNorma = NORMA_UA_RE.test(ua);
+    const artexHeaders = [];
+    for (const key of Object.keys(headers)) {
+      const lowerKey = String(key).toLowerCase();
+      if (ARTEX_HEADER_PREFIXES.some((prefix) => lowerKey === prefix || lowerKey.startsWith(`${prefix}-`))) {
+        artexHeaders.push(lowerKey.slice(0, 40));
+      }
+    }
+    const explicitArtex = uaArtex || uaNorma || artexHeaders.length > 0;
+
+    // Explicit ARTEX signatures are never suppressed by a detector-level UA allowlist.
     const allowedBy = matchAllowList(ua, wfConfig.allowUserAgents);
-    if (allowedBy) {
+    if (allowedBy && !explicitArtex) {
       addTag('webfetch:allowed');
       result.reasons.push(`User-Agent allowlisted for webfetch (${allowedBy.slice(0, 80)})`);
       result.evidence.allowed = allowedBy.slice(0, 80);
@@ -325,18 +336,11 @@ function detect(profile, config, state) {
 
     // 2) ARTEX-specific markers.
     let artexPoints = 0;
-    const uaArtex = ARTEX_UA_RE.test(ua);
-    const uaNorma = NORMA_UA_RE.test(ua);
     const goClient = GO_CLIENT_RE.test(ua);
-    const artexHeaders = [];
-    for (const key of Object.keys(headers)) {
-      const lowerKey = String(key).toLowerCase();
-      if (ARTEX_HEADER_PREFIXES.some((prefix) => lowerKey.startsWith(prefix))) artexHeaders.push(lowerKey.slice(0, 40));
-    }
     const acceptIsJsonish = accept.trim() === '*/*' || accept.trim() === 'application/json' || /\bapplication\/json\b/.test(accept);
 
     if (uaArtex || uaNorma) {
-      artexPoints = Math.max(artexPoints, 80);
+      artexPoints = 100;
       addTag('artex');
       addTag('webfetch:artex-ua');
       addClass('artex');
@@ -344,9 +348,7 @@ function detect(profile, config, state) {
       result.reasons.push(`ARTEX/Norma agent marker in User-Agent (${uaArtex ? 'artex' : 'norma'})`);
     }
     if (artexHeaders.length > 0) {
-      let pts = 80;
-      if (goClient || uaArtex || uaNorma) pts = 90;
-      artexPoints = Math.max(artexPoints, pts);
+      artexPoints = 100;
       addTag('artex');
       addTag('webfetch:artex-header');
       addClass('artex');
