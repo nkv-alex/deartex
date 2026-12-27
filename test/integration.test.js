@@ -719,6 +719,130 @@ test('integration: explicit ARTEX signatures force a decoy despite thresholds an
   });
 });
 
+test('integration: SQL adapter allowlists clients and persists suspicious decisions', async () => {
+  let reputationLookups = 0;
+  await withFixture({
+    database: {
+      isAllowlisted: async ({ ip }) => ip === '127.0.0.1',
+      getReputation: async () => {
+        reputationLookups += 1;
+        return null;
+      },
+      recordSuspicion: async () => assert.fail('allowlisted clients must not be recorded'),
+    },
+  }, async ({ port }) => {
+    const response = await request(port, {
+      headers: { Host: 'app.example.test', 'User-Agent': 'curl/8.4.0' },
+    });
+    assert.equal(response.status, 200);
+    assert.ok(response.text.includes(REAL_BODY_MARKER));
+    assert.equal(response.text.includes('Northwind Labs'), false);
+    assert.equal(reputationLookups, 0, 'allowlist lookup short-circuits reputation');
+  });
+
+  const records = [];
+  let storedClientKey = null;
+  await withFixture({
+    database: {
+      isAllowlisted: async () => false,
+      getReputation: async ({ clientKey }) =>
+        clientKey === storedClientKey ? { flagged: true, expiresAt: Date.now() + 60_000 } : null,
+      recordSuspicion: async (record) => {
+        records.push(record);
+        storedClientKey = record.clientKey;
+      },
+    },
+  }, async ({ port }) => {
+    const response = await request(port, {
+      headers: { Host: 'app.example.test', 'User-Agent': 'curl/8.4.0' },
+    });
+    assert.equal(response.headers['x-deartex-tier'], 'decoy');
+    assert.equal(records.length, 1);
+    assert.match(records[0].clientKey, /^[a-f0-9]{64}$/);
+    assert.equal(records[0].tier, 'decoy');
+    assert.ok(records[0].tags.includes('ua:curl'));
+    assert.equal(Object.hasOwn(records[0], 'ip'), false);
+    assert.equal(Object.hasOwn(records[0], 'userAgent'), false);
+
+    const vid = cookieValue(response.headers, 'deartex_vid');
+    assert.ok(vid, 'suspicious response issues the normal visitor cookie');
+    const repeat = await request(port, {
+      headers: {
+        Host: 'app.example.test',
+        'User-Agent': 'curl/8.4.0',
+        Cookie: `deartex_vid=${vid}`,
+      },
+    });
+    assert.equal(repeat.headers['x-deartex-tier'], 'decoy', 'persistent reputation forces the next request to decoy');
+    assert.equal(records.length, 2);
+    assert.equal(records[1].clientKey, records[0].clientKey, 'the key stays stable when deartex_vid is issued');
+  });
+});
+
+test('integration: SQL adapter persists browser-probe flags for later requests', async () => {
+  const records = [];
+  let storedClientKey = null;
+  await withFixture({
+    database: {
+      isAllowlisted: async () => false,
+      getReputation: async ({ clientKey }) =>
+        clientKey === storedClientKey ? { flagged: true } : null,
+      recordSuspicion: async (record) => {
+        records.push(record);
+        storedClientKey = record.clientKey;
+      },
+    },
+  }, async ({ port }) => {
+    const beacon = await request(port, {
+      method: 'POST',
+      path: '/__deartex/beacon',
+      headers: postHeaders(),
+      body: JSON.stringify({ signals: { webdriver: true } }),
+    });
+    assert.equal(beacon.status, 204);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].tier, 'decoy');
+    assert.ok(records[0].tags.includes('signal:webdriver'));
+
+    const nextVisit = await request(port, { headers: chromeHeaders() });
+    assert.equal(nextVisit.headers['x-deartex-tier'], 'decoy');
+  });
+});
+
+test('integration: SQL adapter errors are passed to the application error handler', async () => {
+  const guard = deartex({
+    secret: SECRET,
+    database: { isAllowlisted: async () => { throw new Error('database unavailable'); } },
+  });
+  const req = {
+    method: 'GET',
+    url: '/',
+    headers: { host: 'app.example.test', 'user-agent': 'curl/8.4.0' },
+    socket: { remoteAddress: '192.0.2.10' },
+  };
+  const res = { headersSent: false, writableEnded: false };
+  const error = await new Promise((resolve) => {
+    guard(req, res, resolve);
+  });
+  assert.match(error.message, /database unavailable/);
+});
+
+test('integration: SQL adapter records honeypot visits as suspicious', async () => {
+  const records = [];
+  await withFixture({
+    database: { recordSuspicion: async (record) => records.push(record) },
+  }, async ({ port }) => {
+    const response = await request(port, {
+      path: '/__deartex/decoy',
+      headers: { Host: 'app.example.test', 'User-Agent': 'Mozilla/5.0' },
+    });
+    assert.equal(response.headers['x-deartex-tier'], 'decoy');
+    assert.equal(records.length, 1);
+    assert.equal(records[0].tier, 'decoy');
+    assert.ok(records[0].tags.includes('honeypot'));
+  });
+});
+
 test('integration: decoy JSON preference via /api path or application/json Accept', async () => {
   await withFixture({}, async ({ port }) => {
     // Under /api => JSON decoy even when Accept prefers HTML.

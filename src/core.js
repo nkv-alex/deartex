@@ -152,6 +152,11 @@ function createCore(userConfig) {
     ttlMs: config.reputation.ttlMs,
   });
 
+  function databaseClientKey(profile) {
+    const identity = `ipua:${profile.ip || ''}|${profile.userAgent || ''}`;
+    return crypto.createHmac('sha256', config.secret).update(identity).digest('hex');
+  }
+
   function emit(event) {
     if (typeof config.onEvent !== 'function') return;
     try {
@@ -258,6 +263,27 @@ function createCore(userConfig) {
       return ctx;
     }
 
+    if (options.databaseAllowlisted === true && !options.forceTier && !options.skipAllow) {
+      ctx.tier = 'serve';
+      ctx.analysis = {
+        requestId: profile.requestId,
+        canary: ctx.canary,
+        tier: 'serve',
+        score: 0,
+        tags: ['database:allowlisted'],
+        reasons: ['client is present in the database allowlist'],
+        classes: ['allow'],
+        clearance: { valid: false, reason: 'database-allowlisted', exp: null },
+        reputation: null,
+        allowed: true,
+        forced: false,
+        detectors: {},
+        findings: {},
+        privacy: ctx.privacy,
+      };
+      return ctx;
+    }
+
     if (!options.skipAllow && isAllowed(profile, config)) {
       ctx.tier = 'serve';
       ctx.analysis = {
@@ -286,6 +312,9 @@ function createCore(userConfig) {
     const repKey = reputationKey(vid, profile);
     const repEntry = config.reputation.enabled ? reputation.get(repKey) : null;
     const reputationState = repEntry ? { flagged: Boolean(repEntry.flagged), reason: repEntry.reason, until: repEntry.until } : null;
+    const databaseReputation = options.databaseReputation && options.databaseReputation.flagged === true
+      ? options.databaseReputation
+      : null;
 
     const state = {
       now: nowMs,
@@ -338,12 +367,17 @@ function createCore(userConfig) {
       extraTags.push('reputation:flagged');
       extraReasons.push(`reputation flagged: ${reputationState.reason || 'automation'}`);
     }
+    if (databaseReputation) {
+      extraPoints += 100;
+      extraTags.push('database:reputation-flagged');
+      extraReasons.push('client has a persistent suspicious-behavior record');
+    }
     if (explicitArtex) {
       extraTags.push('artex:forced-decoy');
       extraReasons.push('explicit ARTEX/Norma signature forced the decoy tier');
     }
 
-    const forceTier = options.forceTier || (explicitArtex ? 'decoy' : undefined);
+    const forceTier = options.forceTier || (explicitArtex || databaseReputation ? 'decoy' : undefined);
     const decision = combineFindings(findings, config, {
       forceTier,
       extraPoints,
@@ -363,7 +397,11 @@ function createCore(userConfig) {
       detectors: decision.detectors,
       findings: decision.detectors,
       clearance: { valid: clearance.valid, reason: clearance.reason, exp: clearance.exp },
-      reputation: reputationState ? { flagged: true, reason: reputationState.reason, until: reputationState.until } : null,
+      reputation: reputationState
+        ? { flagged: true, reason: reputationState.reason, until: reputationState.until }
+        : databaseReputation
+          ? { flagged: true, reason: 'database-record', until: databaseReputation.expiresAt }
+          : null,
       allowed: false,
       forced: Boolean(forceTier),
       handshakeSource: profile.handshake ? profile.handshake.source : 'none',
@@ -567,6 +605,7 @@ function createCore(userConfig) {
     },
     reputation,
     _crawlerCache: crawlerCache,
+    databaseClientKey,
     metrics,
     analyze,
     analyzeProfile,

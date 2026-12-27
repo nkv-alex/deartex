@@ -271,7 +271,37 @@ declare namespace deartex {
     reputation?: { enabled?: boolean; maxEntries?: number; ttlMs?: number };
     exclusions?: { paths?: PathPattern[]; methods?: string[] };
     allow?: { userAgents?: PathPattern[]; paths?: PathPattern[]; ips?: string[] };
+    database?: DatabaseAdapter | null;
     onEvent?: ((event: Record<string, unknown>) => void) | null;
+  }
+
+  interface DatabaseClientIdentity {
+    /** HMAC-SHA256 of IP + User-Agent; stable while both and the configured secret remain unchanged. */
+    clientKey: string;
+    /** Present for allowlist checks only; avoid persisting unless required by your policy. */
+    ip?: string;
+    host?: string;
+  }
+
+  interface DatabaseSuspicionRecord extends DatabaseClientIdentity {
+    score: number;
+    tier: 'challenge' | 'decoy';
+    tags: string[];
+    expiresAt: number;
+  }
+
+  interface DatabaseReputation {
+    flagged: boolean;
+    expiresAt?: number;
+  }
+
+  interface DatabaseAdapter {
+    /** Return true to bypass detection and serve the application response unchanged. */
+    isAllowlisted?(identity: DatabaseClientIdentity): boolean | Promise<boolean>;
+    /** Return a flagged record to force subsequent requests into the decoy tier. */
+    getReputation?(identity: DatabaseClientIdentity): DatabaseReputation | null | Promise<DatabaseReputation | null>;
+    /** Persist challenge/decoy decisions; use an upsert keyed by clientKey. */
+    recordSuspicion?(record: DatabaseSuspicionRecord): void | Promise<void>;
   }
 
   interface ResolvedConfig extends Required<Omit<Config, 'secret' | 'onEvent'>> {
@@ -300,6 +330,8 @@ declare namespace deartex {
     extraTags?: string[];
     extraReasons?: string[];
     verifiedCrawler?: CrawlerVerification;
+    databaseAllowlisted?: boolean;
+    databaseReputation?: DatabaseReputation;
   }
 
   interface BuiltResponse {

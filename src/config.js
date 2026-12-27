@@ -217,6 +217,9 @@ const DEFAULTS = {
     ips: [],
   },
 
+  /** Optional async persistence/allowlist adapter (for example, a SQL-backed store). */
+  database: null,
+
   /** Optional callback receiving sanitized event objects. */
   onEvent: null,
 };
@@ -267,6 +270,17 @@ function mergeInto(target, source) {
  */
 function resolveConfig(userConfig) {
   const config = mergeInto(clone(DEFAULTS), userConfig || {});
+
+  if (config.database !== null) {
+    if (!isPlainObject(config.database)) {
+      throw new TypeError('deartex database must be an object implementing the optional adapter methods.');
+    }
+    for (const method of ['isAllowlisted', 'getReputation', 'recordSuspicion']) {
+      if (config.database[method] !== undefined && typeof config.database[method] !== 'function') {
+        throw new TypeError(`deartex database.${method} must be a function.`);
+      }
+    }
+  }
 
   // Thresholds: numbers between 0 and 100, decoy never below challenge.
   const challenge = Number(config.thresholds.challenge);

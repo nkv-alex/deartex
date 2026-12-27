@@ -468,6 +468,102 @@ Notas de configuración:
   `decoy.enabled` es `false`, el tier `decoy` también.
 - `identify: true` añade `X-Deartex-Tier`, `X-Deartex-Score`, `X-Deartex-Request-Id` a
   las respuestas (útil para depurar; no lo dejes activo en producción).
+
+### Persistencia SQL: whitelist y clientes sospechosos
+
+Deartex no elige ni instala un motor SQL. Pasa un adaptador asíncrono mediante
+`database`; así puedes usar SQLite, PostgreSQL, MySQL u otro driver sin acoplar el
+middleware a una dependencia. La whitelist se consulta antes del análisis. Las
+decisiones `challenge` y `decoy` se pueden registrar; una fila marcada que devuelva
+`getReputation` fuerza respuestas señuelo en solicitudes posteriores. La whitelist
+tiene prioridad sobre esas marcas.
+
+Ejemplo mínimo con SQLite y `better-sqlite3` (`npm install better-sqlite3` en tu app):
+
+```sql
+CREATE TABLE deartex_allowlist (
+  client_key TEXT,
+  ip TEXT
+);
+CREATE INDEX deartex_allowlist_key ON deartex_allowlist(client_key);
+CREATE INDEX deartex_allowlist_ip ON deartex_allowlist(ip);
+
+CREATE TABLE deartex_reputation (
+  client_key TEXT PRIMARY KEY,
+  score INTEGER NOT NULL,
+  tier TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  hits INTEGER NOT NULL DEFAULT 1,
+  expires_at INTEGER NOT NULL
+);
+```
+
+```js
+const Database = require('better-sqlite3');
+const db = new Database(process.env.DEARTEX_DB_PATH || './deartex.sqlite');
+
+const database = {
+  isAllowlisted({ clientKey, ip }) {
+    return Boolean(db.prepare(`
+      SELECT 1 FROM deartex_allowlist
+      WHERE client_key = ? OR (? IS NOT NULL AND ip = ?)
+      LIMIT 1
+    `).get(clientKey, ip || null, ip || null));
+  },
+
+  getReputation({ clientKey }) {
+    const row = db.prepare(`
+      SELECT expires_at FROM deartex_reputation
+      WHERE client_key = ? AND expires_at > ? AND (tier = 'decoy' OR hits >= 3)
+    `).get(clientKey, Date.now());
+    return row ? { flagged: true, expiresAt: row.expires_at } : null;
+  },
+
+  recordSuspicion({ clientKey, score, tier, tags, expiresAt }) {
+    db.prepare(`
+      INSERT INTO deartex_reputation (client_key, score, tier, tags_json, hits, expires_at)
+      VALUES (?, ?, ?, ?, 1, ?)
+      ON CONFLICT(client_key) DO UPDATE SET
+        score = excluded.score,
+        tier = excluded.tier,
+        tags_json = excluded.tags_json,
+        hits = deartex_reputation.hits + 1,
+        expires_at = excluded.expires_at
+    `).run(clientKey, score, tier, JSON.stringify(tags), expiresAt);
+  },
+};
+
+app.use(deartex({
+  secret: process.env.DEARTEX_SECRET, // usa una clave estable
+  database,
+}));
+```
+
+`clientKey` es un HMAC-SHA256 de IP + User-Agent, estable entre solicitudes mientras se
+mantengan esos datos y el secreto (a diferencia de una cookie, no cambia al emitir
+`deartex_vid`).
+La marca persistida incluye score, tier, tags y vencimiento; no guarda IP ni User-Agent.
+La consulta de whitelist sí recibe la IP para permitir excepciones explícitas por IP.
+Por ejemplo, para permitir una IP controlada:
+
+```sql
+INSERT INTO deartex_allowlist (ip) VALUES ('203.0.113.10');
+```
+
+Para retirar una marca, borra la fila correspondiente de `deartex_reputation`.
+Protege esa base de datos, limita su retención y no confíes en IP reenviada salvo que el
+proxy esté configurado como confiable. Una whitelist entrega la petición intacta a la
+app; incluye solo clientes confiables.
+
+El adaptador acepta los métodos async/sync `isAllowlisted({ clientKey, ip, host })`,
+`getReputation({ clientKey, host })` y `recordSuspicion(record)`. El ejemplo guarda
+cualquier decisión `challenge`/`decoy`, y solo hace persistente el `decoy` o la tercera
+señal `challenge`. Si la base de datos falla, el middleware pasa el error a `next(err)`
+en vez de permitir tráfico sin comprobar la whitelist. Las marcas tienen el TTL de
+`reputation.ttlMs`; elimina periódicamente filas vencidas.
+Los métodos sincrónicos del ejemplo SQLite son sencillos para empezar, pero bloquean
+el event loop durante la consulta; para cargas altas, adapta el mismo contrato con un
+driver SQL asíncrono.
 - `seo.strictEquivalence: true` deja intactas las respuestas `serve`; los crawlers
   verificados por CIDR o DNS siguen el `next()` de la aplicación sin detección ni
   transformaciones. Las listas IP publicadas son una instantánea y deben revisarse.
@@ -498,7 +594,8 @@ Notas de configuración:
   aunque `style-src` bloquee estilos inline.
 - **Multi-instancia**: fija `secret` (si no, cada proceso genera uno aleatorio y las
   cookies de clearance/nonces no son válidas entre nodos o tras reiniciar). La tabla de
-  reputación es en memoria por proceso.
+  reputación por defecto es en memoria y por proceso; configura `database` para
+  compartir whitelist y marcas sospechosas en SQL.
 - **Archivos estáticos**: si los sirve Express (`res.sendFile`), `deartex` los intercepta
   y transforma el HTML (hasta `maxHtmlBytes`; si se supera, se envía tal cual). Si los
   sirve nginx directamente, el middleware no los ve.

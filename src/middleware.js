@@ -534,6 +534,37 @@ function createMiddleware(core) {
     return result;
   }
 
+  async function readDatabaseState(profile) {
+    const database = config.database;
+    if (!database) return {};
+    const client = {
+      clientKey: core.databaseClientKey(profile),
+      host: profile.host,
+    };
+    if (typeof database.isAllowlisted === 'function' &&
+        await database.isAllowlisted({ ...client, ip: profile.ip }) === true) {
+      return { allowlisted: true };
+    }
+    const reputation = typeof database.getReputation === 'function'
+      ? await database.getReputation(client)
+      : null;
+    return { reputation: reputation && reputation.flagged === true ? reputation : null };
+  }
+
+  async function recordDatabaseSuspicion(profile, finding) {
+    const database = config.database;
+    if (typeof database?.recordSuspicion !== 'function' ||
+        (finding.tier !== 'challenge' && finding.tier !== 'decoy')) return;
+    await database.recordSuspicion({
+      clientKey: core.databaseClientKey(profile),
+      host: profile.host,
+      score: Number(finding.score) || 0,
+      tier: finding.tier,
+      tags: Array.isArray(finding.tags) ? finding.tags.slice(0, 32) : [],
+      expiresAt: Date.now() + config.reputation.ttlMs,
+    });
+  }
+
   function baseEvent(ctx) {
     return {
       type: 'request',
@@ -637,6 +668,13 @@ function createMiddleware(core) {
       } catch {
         result = { ok: false, flagged: false, reason: 'error' };
       }
+      if (result.flagged) {
+        await recordDatabaseSuspicion(profile, {
+          tier: 'decoy',
+          score: result.points,
+          tags: result.tags || ['browser:flagged'],
+        });
+      }
       res.writeHead(204, { 'Cache-Control': 'no-store' });
       res.end();
       return;
@@ -655,6 +693,13 @@ function createMiddleware(core) {
         result = core.handleVerify(profile, parsed || {});
       } catch {
         result = { ok: false, status: 500, reason: 'error' };
+      }
+      if (result.flagged) {
+        await recordDatabaseSuspicion(profile, {
+          tier: 'decoy',
+          score: result.points,
+          tags: result.tags || ['browser:flagged'],
+        });
       }
       const extraHeaders = {};
       if (Array.isArray(result.cookies) && result.cookies.length > 0) {
@@ -701,6 +746,11 @@ function createMiddleware(core) {
         extraTags: ['honeypot'],
         extraReasons: ['decoy honeypot path'],
       });
+      await recordDatabaseSuspicion(profile, {
+        score: ctx.analysis.score,
+        tier: ctx.tier,
+        tags: ctx.analysis.tags,
+      });
       const built = core.buildDecoyResponse(ctx, {
         json: /\.json$/i.test(internalPath) || isUnderPrefix(internalPath, `${config.decoy.apiPrefix}`),
       });
@@ -740,7 +790,12 @@ function createMiddleware(core) {
     core.metrics.requests += 1;
     const profile = scopedProfile || core.buildProfile(req, { body: req.body });
     const verifiedCrawler = await verifyCrawler(profile);
-    const ctx = core.analyzeProfile(profile, verifiedCrawler && verifiedCrawler.verified ? { verifiedCrawler } : {});
+    const databaseState = verifiedCrawler && verifiedCrawler.verified ? {} : await readDatabaseState(profile);
+    const ctx = core.analyzeProfile(profile, {
+      ...(verifiedCrawler && verifiedCrawler.verified ? { verifiedCrawler } : {}),
+      ...(databaseState.allowlisted ? { databaseAllowlisted: true } : {}),
+      ...(databaseState.reputation ? { databaseReputation: databaseState.reputation } : {}),
+    });
 
     if (ctx.analysis.allowed) {
       core.metrics.allowed += 1;
@@ -749,6 +804,12 @@ function createMiddleware(core) {
       next();
       return;
     }
+
+    await recordDatabaseSuspicion(profile, {
+      score: ctx.analysis.score,
+      tier: ctx.tier,
+      tags: ctx.analysis.tags,
+    });
 
     if (ctx.tier === 'challenge' && !config.challenge.enabled) {
       ctx.tier = 'serve';

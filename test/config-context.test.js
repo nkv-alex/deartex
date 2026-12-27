@@ -90,6 +90,16 @@ test('config: missing secret generates a unique 64-hex secret per instance', () 
   assert.equal(fromNumber.secret, '12345');
 });
 
+test('config: validates optional database adapter methods', () => {
+  const adapter = { isAllowlisted: async () => false };
+  assert.equal(resolveConfig({ database: adapter }).database.isAllowlisted, adapter.isAllowlisted);
+  assert.throws(
+    () => resolveConfig({ database: { isAllowlisted: true } }),
+    /database\.isAllowlisted must be a function/
+  );
+  assert.throws(() => resolveConfig({ database: 'sqlite' }), /database must be an object/);
+});
+
 test('config: deep merge preserves defaults, overrides nested keys, preserves arrays', () => {
   const cfg = resolveConfig({
     thresholds: { challenge: 20 },

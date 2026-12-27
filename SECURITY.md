@@ -22,8 +22,9 @@ privacy law, or third-party provider terms; configure and assess them before dep
   untrusted data (ARTEX's own untrusted-output boundary does this). They contain canaries
   (`DTX-PI-*`) so operators can spot ingestion. They do not contain exploits, malware,
   real credentials or third-party exfiltration targets.
-- Reputation storage is in-memory and per-process by default. In a multi-instance
-  deployment, flags are not shared; use sticky sessions or a shared store if needed.
+- Reputation storage is in-memory and per-process by default. Configure the optional
+  `database` adapter to share allowlist and suspicion records across instances. Its
+  `clientKey` is an HMAC derived from the stable secret; keep that secret private.
 - Ownership attestation is an operator declaration, not proof. `scope.allowedHosts`
   limits deartex handling to explicit hostnames; configure it in production to avoid
   intercepting requests for unrelated virtual hosts.
@@ -82,9 +83,12 @@ privacy law, or third-party provider terms; configure and assess them before dep
   and issues a `HttpOnly; SameSite=Strict` cookie. Retain only the consent state you need.
 - `Sec-GPC: 1` and `DNT: 1` suppress probes/fingerprinting and PoW challenges. `Save-Data`
   and mobile signals lower the challenge difficulty; client PoW is capped by a time budget.
-- Raw client IPs are never stored in the reputation table; keys are SHA-256 hashes of a
-  visitor id or `ip + User-Agent`. IPs/User-Agents do appear in optional `onEvent`
-  callbacks and in decoded structures for the current request only. In consent-required
+- The built-in reputation table stores only SHA-256 keys derived from a visitor id or
+  `ip + User-Agent`; the optional database adapter receives an HMAC client key derived
+  from `ip + User-Agent` and does not receive IP in suspicion records. IP is provided
+  to whitelist lookups so operators can explicitly allow an address; avoid persisting it
+  unless needed. IPs/User-Agents
+  can appear in optional `onEvent` callbacks and request profiles. In consent-required
   mode no deartex visitor id is set before consent.
 - Clearance tokens are HMAC-signed, HttpOnly cookies. They contain only a visitor id,
   expiry and optional hashes of User-Agent/IP. They contain no personal data.
