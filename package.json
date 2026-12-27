@@ -1,6 +1,6 @@
 {
   "name": "deartex",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Defensive Node.js middleware with verified search-crawler handling, privacy controls, scoped deployment safeguards and optional decoy responses.",
   "license": "MIT",
   "main": "src/index.js",
