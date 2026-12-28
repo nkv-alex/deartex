@@ -35,7 +35,23 @@ npm install deartex
 npm install /home/nkv/Escritorio/deartex
 ```
 
-En este repositorio todavía no está publicado en el registry; `npm pack` genera el tarball.
+`npm pack` genera un tarball local para probar o revisar los archivos incluidos.
+
+### Publicación automatizada a npm
+
+GitHub Actions ejecuta tests y `npm pack --dry-run` en cada push a `main` y pull request.
+Para publicar una versión estable:
+
+1. Actualiza `version` en `package.json` y `package-lock.json` si el proyecto usa uno.
+2. Sube el cambio a GitHub y espera que CI pase.
+3. Crea y publica una GitHub Release con una etiqueta igual a la versión, por ejemplo
+   `v0.1.3`. El workflow comprueba que la etiqueta y `package.json` coincidan, vuelve a
+   ejecutar los tests y publica el paquete con provenance. Las pre-releases no se publican.
+
+Configura **npm trusted publishing** en la configuración del paquete npm: proveedor
+GitHub Actions, repositorio `nkv-alex/deartex` y workflow `publish.yml`. El workflow usa
+OIDC y no requiere guardar un `NPM_TOKEN` en GitHub Secrets. El primer alta de trusted
+publisher se debe hacer manualmente con una cuenta que pueda publicar el paquete.
 
 ## Inicio rápido
 
