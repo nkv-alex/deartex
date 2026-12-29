@@ -14,6 +14,7 @@ const tlsFingerprint = require('./utils/tls-fingerprint');
 const clientScripts = require('./client/scripts');
 const seo = require('./seo');
 const privacy = require('./privacy');
+const wordpress = require('./wordpress');
 const pkg = require('../package.json');
 
 /**
@@ -63,6 +64,7 @@ deartex.seo = seo;
 deartex.privacy = privacy;
 deartex.detectors = { webfetch, curlJs, browser, aiInput, handshake };
 deartex.tlsFingerprint = tlsFingerprint;
+deartex.wordpress = wordpress;
 deartex.version = pkg.version;
 
 module.exports = deartex;

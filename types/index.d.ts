@@ -4,6 +4,7 @@ declare namespace deartex {
   type Tier = 'serve' | 'challenge' | 'decoy';
   type HeadersMap = Record<string, string>;
   type PathPattern = string | RegExp;
+  type WordPressSurface = 'front' | 'rest' | 'admin' | 'cron' | 'ajax' | 'xmlrpc' | 'feed' | 'asset' | 'internal';
 
   interface RequestProfile {
     requestId: string;
@@ -24,6 +25,18 @@ declare namespace deartex {
     cookies: Record<string, string>;
     bodyText: string;
     bodyJson: unknown;
+    wordpress?: {
+      surface: WordPressSurface;
+      sitePath: string;
+      relativePath: string;
+      restRoute: string | null;
+      isAdmin: boolean;
+      isCron: boolean;
+      isXmlRpc: boolean;
+      isFeed: boolean;
+      isStatic: boolean;
+      isRest: boolean;
+    };
     handshake: {
       tls: {
         protocol: string | null;
@@ -273,6 +286,22 @@ declare namespace deartex {
     allow?: { userAgents?: PathPattern[]; paths?: PathPattern[]; ips?: string[] };
     database?: DatabaseAdapter | null;
     onEvent?: ((event: Record<string, unknown>) => void) | null;
+    wordpress?: {
+      sitePath?: string;
+      restApiPath?: string;
+      excludeWpCron?: boolean;
+      excludeAdminAjax?: boolean;
+      proxy?: { upstream?: string | null; timeoutMs?: number };
+      bridge?: {
+        enabled?: boolean;
+        path?: string;
+        transformPath?: string;
+        secret?: string | null;
+        allowedIps?: string[];
+        clockSkewMs?: number;
+        maxBodyBytes?: number;
+      };
+    };
   }
 
   interface DatabaseClientIdentity {
@@ -470,6 +499,104 @@ declare namespace deartex {
     handshake: Detector;
   };
   const tlsFingerprint: Record<string, unknown>;
+
+  interface WordPressBridgeRequest {
+    method?: string;
+    url?: string;
+    path?: string;
+    headers?: Record<string, string | string[]>;
+    rawHeaders?: string[];
+    ip?: string;
+    proto?: 'http' | 'https';
+    cookies?: Record<string, string>;
+    body?: unknown;
+    query?: Record<string, string>;
+  }
+
+  interface WordPressBridgePayload {
+    request: WordPressBridgeRequest;
+    requestId?: string;
+    html?: string;
+    now?: number;
+  }
+
+  interface WordPressDecision {
+    ok: boolean;
+    tier: Tier;
+    score: number;
+    tags: string[];
+    reasons: string[];
+    requestId: string;
+    canary: string;
+    status: number;
+    headers: Record<string, string | string[]>;
+    body: string;
+    scripts: { probe: string; challenge: string };
+  }
+
+  interface WordPressTransformResult {
+    ok: boolean;
+    tier: Tier;
+    html?: string;
+    headers?: Record<string, string | string[]>;
+    status?: number;
+    body?: string;
+  }
+
+  interface WordPressGuard extends Middleware {
+    core: Core;
+    config: ResolvedConfig;
+    wordpress: NonNullable<Config['wordpress']>;
+    decisionService: Middleware;
+  }
+
+  interface WordPressProxy extends (req: IncomingMessage, res: ServerResponse) => void {
+    core: Core;
+    guard: WordPressGuard;
+    config: ResolvedConfig;
+    upstream: URL;
+  }
+
+  const wordpress: {
+    WORDPRESS_DEFAULTS: Config;
+    WP_SURFACES: Record<string, WordPressSurface>;
+    resolveWordPressConfig(userConfig?: Config): ResolvedConfig;
+    buildWordPressProfile(req: IncomingMessage | Record<string, unknown>, config: ResolvedConfig, options?: Record<string, unknown>): RequestProfile;
+    profileFromBridgePayload(payload: WordPressBridgeRequest, config: ResolvedConfig, options?: Record<string, unknown>): RequestProfile;
+    signBridgeRequest(payload: WordPressBridgePayload, secret: string, timestampMs?: number): { ts: string; body: string; signature: string };
+    verifyBridgeRequest(rawBody: string | Buffer, headers: Record<string, string | string[] | undefined>, options: {
+      secret: string;
+      allowedIps?: string[];
+      clockSkewMs?: number;
+      now?: number;
+      remoteIp?: string;
+      maxBodyBytes?: number;
+    }): { ok: true; payload: WordPressBridgePayload; ts: number } | { ok: false; error: string };
+    createDecisionService(core: Core, options?: Record<string, unknown>): Middleware;
+    createBridgeClient(options: {
+      url: string;
+      secret: string;
+      path?: string;
+      transformPath?: string;
+      timeoutMs?: number;
+      remoteIp?: string;
+    }): {
+      call(path: string, payload: WordPressBridgePayload): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: unknown }>;
+      decide(requestData: WordPressBridgePayload): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: WordPressDecision | Record<string, unknown> }>;
+      transform(requestData: WordPressBridgePayload): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: WordPressTransformResult | Record<string, unknown> }>;
+    };
+    createWordPressGuard(userConfig?: Config): WordPressGuard;
+    createWordPressProxy(options: {
+      upstream?: string | null;
+      guardConfig?: Config;
+      guard?: WordPressGuard;
+      timeoutMs?: number;
+      preserveHost?: boolean;
+      headers?: Record<string, string>;
+      [key: string]: unknown;
+    }): WordPressProxy;
+    createCore(userConfig?: Config): Core;
+  };
 }
 
 export = deartex;

@@ -657,6 +657,45 @@ Extras exportados en `deartex`:
 custom) puedes invocarlo como `guard(req, res, () => realHandler(req, res))`. Si tu
 framework no expone `next`, pásale un callback que ejecute tu handler real.
 
+### WordPress
+
+`deartex` incluye complementos para WordPress con dos modos de despliegue (ver
+[`docs/WORDPRESS.md`](docs/WORDPRESS.md)):
+
+- **Proxy Node (recomendado, sin PHP)**: sitúa `createWordPressProxy` delante de
+  Nginx/PHP-FPM. Aplica los 8 features y reescribe el HTML de WordPress sin tocar el tema.
+  Demo ejecutable: `node examples/wordpress-proxy.js`.
+- **Plugin PHP + puente firmado**: instala `wordpress/deartex/` en WordPress y arranca un
+  servicio Node con `createDecisionService` en loopback. El plugin decide cada petición y
+  transforma el HTML mediante llamadas HMAC-SHA256; si Node no responde, fail-open.
+
+```js
+const { createWordPressProxy, createDecisionService, createWordPressGuard } = require('deartex/wordpress');
+
+// Modo A: proxy delante de WordPress
+const handler = createWordPressProxy({
+  upstream: 'http://127.0.0.1:8080',
+  secret: process.env.DEARTEX_SECRET,
+  trustProxy: true,
+});
+http.createServer(handler).listen(4310);
+
+// Modo B: servicio de decisiones para el plugin PHP (mismo proceso o servicio aparte)
+const guard = createWordPressGuard({
+  secret: process.env.DEARTEX_SECRET,
+  wordpress: { bridge: { enabled: true, secret: process.env.DEARTEX_BRIDGE_SECRET } },
+});
+http.createServer((req, res) => guard.decisionService(req, res, () => {
+  res.writeHead(404); res.end();
+})).listen(4310);
+```
+
+Las superficies de WordPress (REST `/wp-json/`, `/wp-admin/`, `/wp-cron.php`,
+`admin-ajax.php`, XML-RPC, feeds y assets) se clasifican en `profile.wordpress`; por
+defecto se excluyen `/wp-cron.php`, `/wp-admin/admin-ajax.php`, `/wp-includes`,
+`/wp-content/uploads`, `/favicon.ico`, `/robots.txt` y `OPTIONS` para no romper el
+funcionamiento del CMS.
+
 ## Pruebas
 
 ```bash
@@ -667,7 +706,9 @@ La suite usa `node:test` y cubre: configuración, perfilado de peticiones, scori
 nonces/cookies/PoW, parser ClientHello + JA3/JA4, cada detector (casos limpios y
 maliciosos), transformadores (determinismo, escapado, flags desactivados), scripts de
 cliente (sintaxis + PoW) e integración HTTP real (serve/challenge/verify/clearance/
-beacon/reputación/decoy/gzip/chunked/honeypot/exclusiones).
+beacon/reputación/decoy/gzip/chunked/honeypot/exclusiones). Además incluye pruebas
+unitarias y de integración de los complementos WordPress (superficies, exclusiones,
+proxy, puente HMAC y contrato del plugin PHP) sin necesidad de PHP ni WordPress instalados.
 
 ## Estructura
 
@@ -682,13 +723,16 @@ src/
   respond.js          respuestas señuelo y de reto
   challenge.js        PoW, nonce firmado y cookie de clearance
   reputation.js       tabla de reputación acotada con TTL
+  wordpress/          complementos para WordPress (proxy, guard, puente HMAC, contexto)
   detectors/          webfetch, curl-js, browser, ai-input, handshake
   transformers/       html-injection, prompt-injection, metadata, index
   client/scripts.js   sonda JS + script de reto PoW
   utils/              cabeceras, cookies, html, paths, random, tls-fingerprint
+wordpress/deartex/    plugin PHP de WordPress + readme.txt
 test/                 pruebas node:test
-examples/             demo HTTP sin dependencias
+examples/             demo HTTP + ejemplo de proxy para WordPress
 docs/CONTRACT.md      contrato interno de módulos
+docs/WORDPRESS.md     integración con WordPress
 SECURITY.md           notas de seguridad y uso responsable
 ```
 

@@ -6,6 +6,12 @@
   "main": "src/index.js",
   "types": "types/index.d.ts",
   "type": "commonjs",
+  "exports": {
+    ".": { "types": "./types/index.d.ts", "default": "./src/index.js" },
+    "./wordpress": { "types": "./types/wordpress.d.ts", "default": "./src/wordpress/index.js" },
+    "./package.json": "./package.json",
+    "./src/*": "./src/*"
+  },
   "engines": {
     "node": ">=18.17"
   },
@@ -13,6 +19,8 @@
     "src",
     "types",
     "examples",
+    "wordpress",
+    "docs/WORDPRESS.md",
     "README.md",
     "SECURITY.md",
     "COMPLIANCE.md",
@@ -35,6 +43,8 @@
     "artex",
     "security",
     "middleware",
-    "express"
+    "express",
+    "wordpress",
+    "wordpress-plugin"
   ]
 }
