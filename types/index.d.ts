@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 
 declare namespace deartex {
   type Tier = 'serve' | 'challenge' | 'decoy';
@@ -557,6 +557,13 @@ declare namespace deartex {
     upstream: URL;
   }
 
+  interface WordPressBridgeServer {
+    server: Server;
+    guard: WordPressGuard;
+    host: string;
+    port: number;
+  }
+
   const wordpress: {
     WORDPRESS_DEFAULTS: Config;
     WP_SURFACES: Record<string, WordPressSurface>;
@@ -586,6 +593,7 @@ declare namespace deartex {
       transform(requestData: WordPressBridgePayload): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: WordPressTransformResult | Record<string, unknown> }>;
     };
     createWordPressGuard(userConfig?: Config): WordPressGuard;
+    createWordPressBridgeServer(env?: Record<string, string | undefined>): WordPressBridgeServer;
     createWordPressProxy(options: {
       upstream?: string | null;
       guardConfig?: Config;

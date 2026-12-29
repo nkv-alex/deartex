@@ -8,7 +8,8 @@
  *   buildWordPressProfile, profileFromBridgePayload, signBridgeRequest,
  *   verifyBridgeRequest, createDecisionService, createBridgeClient,
  *   createWordPressGuard, createWordPressProxy
- * plus the static PHP plugin contract in wordpress/deartex/.
+ * plus the PHP source contract in wordpress/deartex/. Executable PHP coverage
+ * is in wordpress-php-runtime.test.js.
  */
 
 const test = require('node:test');

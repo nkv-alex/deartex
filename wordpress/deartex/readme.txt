@@ -2,7 +2,7 @@
 Contributors: deartex
 Tags: security, anti-bot, anti-scraping, firewall, challenge
 Requires at least: 6.0
-Tested up to: 6.7
+Tested up to: 7.2
 Requires PHP: 7.4
 Stable tag: 0.2.0
 License: MIT
@@ -36,13 +36,22 @@ Se excluyen administración, AJAX, cron, feeds y rutas configuradas. REST se cla
 
 5. Si el sitio está detrás de un proxy confiable, activa «Confiar en cabeceras de proxy» para que Deartex use la IP real al aplicar la whitelist.
 
-Para usar el modo puente, selecciona «Puente Node», configura URL y secreto HMAC, y ejecuta el servicio Node en loopback. El secreto nunca se muestra una vez guardado.
+Para usar el modo puente, selecciona «Puente Node» y configura URL y secreto HMAC.
+Desde la raíz del repositorio puedes arrancar el servicio con:
+
+`DEARTEX_BRIDGE_SECRET='replace-with-a-long-random-secret' npm run wordpress:bridge`
+
+Por defecto escucha en `127.0.0.1:4310` y permite pares locales `127.0.0.1`/`::1`.
+El secreto nunca se muestra una vez guardado.
 
 == Preguntas frecuentes ==
 
 = ¿Qué puede detectar el modo PHP autónomo? =
 
-Firmas ARTEX/Norma, herramientas de escaneo y algunos User-Agents de bots conocidos. Un cliente puede falsificar o cambiar su User-Agent; esto no sustituye un WAF, rate limiting ni autenticación.
+Firmas ARTEX/Norma, herramientas de escaneo y algunos User-Agents de bots conocidos,
+incluidos `curl` y `wget`. Esto puede bloquear scripts, monitores o integraciones legítimos:
+añade su IP exacta o una subcadena de User-Agent a la whitelist. Un cliente puede falsificar
+o cambiar el User-Agent, así que no lo uses como identidad ni como única capa de seguridad.
 
 = ¿El modo PHP genera retos o modifica la página? =
 

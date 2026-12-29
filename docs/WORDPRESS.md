@@ -13,7 +13,10 @@ El modo PHP autónomo detecta firmas explícitas ARTEX/Norma, algunos User-Agent
 de scanners y bots, ofrece allowlists de IP exacta/User-Agent y mantiene una marca efímera
 basada en HMAC por 15 minutos. Las coincidencias reciben 403. No inspecciona TLS, ejecuta
 PoW, transforma HTML ni intenta identificar navegadores; no sustituye un WAF ni
-autenticación. Las marcas no guardan IP/User-Agent en claro.
+autenticación. `curl` y `wget` también se bloquean por defecto, incluso cuando los usa una
+integración legítima; permite esa integración por IP o por subcadena de User-Agent. Ambas
+señales pueden falsificarse: la whitelist debe usarse con criterio. Las marcas no guardan
+IP/User-Agent en claro.
 
 Revisa [README.md](../README.md), [COMPLIANCE.md](../COMPLIANCE.md) y
 [SECURITY.md](../SECURITY.md): esta guía describe controles técnicos, no asesoramiento legal.
@@ -242,28 +245,18 @@ con `.core`, `.config`, `.wordpress` y `.decisionService`.
 
 ### Modo C — servicio puente Node + plugin PHP
 
-Servidor Node (solo loopback):
+El repositorio incluye `src/wordpress/server.js`, un servidor de arranque para el puente y
+los endpoints internos del motor. Desde la raíz del repositorio:
 
-```js
-const http = require('node:http');
-const { createWordPressGuard } = require('deartex/wordpress');
-
-const guard = createWordPressGuard({
-  secret: process.env.DEARTEX_SECRET,
-  wordpress: {
-    bridge: {
-      enabled: true,
-      secret: process.env.DEARTEX_BRIDGE_SECRET, // o reutiliza DEARTEX_SECRET
-      allowedIps: ['127.0.0.1', '::1'],
-    },
-  },
-});
-
-http.createServer((req, res) => guard.decisionService(req, res, () => {
-  res.writeHead(404); res.end();
-})).listen(12700, '127.0.0.1');
-// También puedes montar createDecisionService(core, options) de forma independiente.
+```bash
+DEARTEX_BRIDGE_SECRET='replace-with-a-long-random-secret' npm run wordpress:bridge
 ```
+
+Por defecto escucha solo en `127.0.0.1:4310` y permite pares locales `127.0.0.1`/`::1`.
+`DEARTEX_SECRET` puede definir un secreto distinto para el motor; si se omite, usa el
+secreto del puente. Para una instalación entre contenedores, configura
+`DEARTEX_BRIDGE_HOST` y `DEARTEX_BRIDGE_ALLOWED_IPS` con una IP exacta y restringe el puerto
+en la red/firewall. No uses `*` ni expongas el puente a Internet.
 
 Plugin PHP (`wordpress/deartex/deartex.php`): define `DEARTEX_BRIDGE_URL`,
 `DEARTEX_BRIDGE_SECRET` y `DEARTEX_NODE_TIMEOUT_MS`; firma cada llamada con
@@ -299,12 +292,19 @@ que necesiten invocar el puente firmado sin WordPress.
 npm test
 ```
 
-La suite usa `node:test` y **no requiere PHP ni WordPress instalados**: levanta servidores
-`node:http` reales y simula peticiones de cliente y payloads del plugin PHP. Cubre
+La suite usa `node:test`, levanta servidores `node:http` reales y simula peticiones del
+motor. Si PHP CLI está disponible, también ejecuta el plugin PHP con un conjunto reducido
+de stubs de la API WordPress para probar decisiones locales y el filtro REST. Ese harness
+no sustituye pruebas dentro de WordPress real. Cubre
 `resolveWordPressConfig` y exclusiones, superficies y perfilado, HMAC (timestamp, skew, IP,
 `::ffff:`, tamaño, JSON inválido, sin excepciones), `decide`/`transform`,
 `createBridgeClient`, `createWordPressGuard` y `createWordPressProxy` (serve/challenge/decoy,
-exclusión WP y reescritura HTML). `php -l wordpress/deartex/deartex.php` es opcional.
+exclusión WP y reescritura HTML), el servidor de arranque y el lint de PHP.
+
+El readme declara `Tested up to: 7.2`, validado con WordPress 7.2, PHP 8.3 y MariaDB en un
+contenedor real. Se probaron activación, respuesta normal y bloqueada en el front-end,
+REST y el puente Node con reenvío de `/__deartex/probe.js`. Esta comprobación local no forma
+parte de `npm test`; repítela para versiones futuras de WordPress.
 
 ## Limitaciones
 
@@ -314,4 +314,6 @@ exclusión WP y reescritura HTML). `php -l wordpress/deartex/deartex.php` es opc
   capturadas dentro de esa ventana.
 - En Modo C la sonda JS depende de reenviar `/__deartex/*` y de que la cookie de clearance
   emitida por Node llegue al cliente a través de WordPress.
+- La detección User-Agent de PHP puede bloquear clientes `curl`/`wget` legítimos; usa la
+  whitelist del plugin y no confíes en User-Agent como identidad.
 - El contenido servido por nginx/CDN sin pasar por el proxy ni por el plugin no se analiza.

@@ -668,7 +668,12 @@ framework no expone `next`, pásale un callback que ejecute tu handler real.
 - **Plugin PHP autónomo**: instala `wordpress/deartex/` en WordPress. No requiere Node ni
   npm; bloquea firmas explícitas ARTEX/Norma y User-Agents conocidos, con allowlists.
 - **Puente Node opcional**: selecciona el modo avanzado y arranca `createDecisionService`
-  en loopback. El plugin delega la decisión y transformación mediante HMAC-SHA256.
+  con `npm run wordpress:bridge` en loopback. El plugin delega la decisión y transformación
+  mediante HMAC-SHA256.
+
+El modo PHP también bloquea algunos clientes por User-Agent, como `curl` y `wget`, aunque
+sean integraciones legítimas. Configura la whitelist del plugin para esas excepciones; el
+User-Agent puede falsificarse y no debe usarse como identidad.
 
 Para generar un ZIP instalable desde **Plugins → Añadir nuevo → Subir plugin**:
 
@@ -720,7 +725,9 @@ maliciosos), transformadores (determinismo, escapado, flags desactivados), scrip
 cliente (sintaxis + PoW) e integración HTTP real (serve/challenge/verify/clearance/
 beacon/reputación/decoy/gzip/chunked/honeypot/exclusiones). Además incluye pruebas
 unitarias y de integración de los complementos WordPress (superficies, exclusiones,
-proxy, puente HMAC y contrato del plugin PHP) sin necesidad de PHP ni WordPress instalados.
+proxy, puente HMAC y contrato del plugin PHP). Si PHP CLI está disponible, también ejecuta
+un contrato del plugin con stubs de WordPress; no requiere una instalación WordPress para
+`npm test`. El plugin se validó aparte en WordPress 7.2 real.
 
 ## Estructura
 

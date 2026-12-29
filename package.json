@@ -29,7 +29,8 @@
   "scripts": {
     "test": "node --test",
     "test:one": "node --test",
-    "plugin:zip": "node wordpress/build-zip.js"
+    "plugin:zip": "node wordpress/build-zip.js",
+    "wordpress:bridge": "node src/wordpress/server.js"
   },
   "keywords": [
     "anti-bot",

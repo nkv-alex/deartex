@@ -18,6 +18,7 @@ const {
 } = require('./bridge');
 const { createWordPressGuard } = require('./adapter');
 const { createWordPressProxy } = require('./proxy');
+const { createWordPressBridgeServer } = require('./server');
 
 module.exports = {
   WORDPRESS_DEFAULTS,
@@ -31,5 +32,6 @@ module.exports = {
   createBridgeClient,
   createWordPressGuard,
   createWordPressProxy,
+  createWordPressBridgeServer,
   createCore,
 };
