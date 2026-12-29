@@ -665,9 +665,21 @@ framework no expone `next`, pásale un callback que ejecute tu handler real.
 - **Proxy Node (recomendado, sin PHP)**: sitúa `createWordPressProxy` delante de
   Nginx/PHP-FPM. Aplica los 8 features y reescribe el HTML de WordPress sin tocar el tema.
   Demo ejecutable: `node examples/wordpress-proxy.js`.
-- **Plugin PHP + puente firmado**: instala `wordpress/deartex/` en WordPress y arranca un
-  servicio Node con `createDecisionService` en loopback. El plugin decide cada petición y
-  transforma el HTML mediante llamadas HMAC-SHA256; si Node no responde, fail-open.
+- **Plugin PHP autónomo**: instala `wordpress/deartex/` en WordPress. No requiere Node ni
+  npm; bloquea firmas explícitas ARTEX/Norma y User-Agents conocidos, con allowlists.
+- **Puente Node opcional**: selecciona el modo avanzado y arranca `createDecisionService`
+  en loopback. El plugin delega la decisión y transformación mediante HMAC-SHA256.
+
+Para generar un ZIP instalable desde **Plugins → Añadir nuevo → Subir plugin**:
+
+```bash
+npm run plugin:zip
+```
+
+El archivo se crea en `dist/deartex-wordpress-0.2.0.zip` (la versión sale de la cabecera
+PHP y debe coincidir con `Stable tag` en el readme de WordPress). Ese ZIP instala el
+plugin PHP sin instalar el paquete npm en WordPress. El modo autónomo funciona sin Node;
+el puente Node es opcional y conserva las capacidades avanzadas del motor.
 
 ```js
 const { createWordPressProxy, createDecisionService, createWordPressGuard } = require('deartex/wordpress');

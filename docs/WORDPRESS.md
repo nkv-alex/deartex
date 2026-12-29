@@ -1,13 +1,19 @@
 # WordPress
 
-Integración de `deartex` con WordPress en dos modos, con el mismo núcleo de detección,
-exclusiones y transformadores HTML. Requisitos: Node.js >= 18, sin dependencias de runtime;
-el plugin PHP usa solo funciones nativas (`curl`/`file_get_contents`, `hash_hmac`).
+Integración de `deartex` con WordPress. El plugin PHP puede ejecutarse de forma autónoma;
+el proxy y el puente avanzado requieren Node.js >= 18.
 
 | Modo | Componente principal | Cuándo usarlo |
 |------|----------------------|---------------|
 | **A — Proxy Node** | `createWordPressProxy` + `createWordPressGuard` | Puedes colocar Node delante de WordPress (recomendado; sin PHP) |
-| **B — Plugin PHP + puente Node** | `wordpress/deartex/deartex.php` + `createDecisionService` | WordPress sirve las peticiones y delega la decisión a Node |
+| **B — Plugin PHP autónomo** | `wordpress/deartex/deartex.php` | Quieres protección básica sin Node, npm, JS de sonda o servicios externos |
+| **C — Plugin PHP + puente Node** | `wordpress/deartex/deartex.php` + `createDecisionService` | WordPress delega detección y transformaciones avanzadas a Node |
+
+El modo PHP autónomo detecta firmas explícitas ARTEX/Norma, algunos User-Agents conocidos
+de scanners y bots, ofrece allowlists de IP exacta/User-Agent y mantiene una marca efímera
+basada en HMAC por 15 minutos. Las coincidencias reciben 403. No inspecciona TLS, ejecuta
+PoW, transforma HTML ni intenta identificar navegadores; no sustituye un WAF ni
+autenticación. Las marcas no guardan IP/User-Agent en claro.
 
 Revisa [README.md](../README.md), [COMPLIANCE.md](../COMPLIANCE.md) y
 [SECURITY.md](../SECURITY.md): esta guía describe controles técnicos, no asesoramiento legal.
@@ -39,7 +45,14 @@ upstream y descartando cabeceras hop-by-hop). Las respuestas no HTML pasan sin t
 se supera `transform.maxHtmlBytes` (2 MiB) se envía el original. Configura `trustProxy`
 solo si hay un reverse proxy de confianza que sobrescriba `X-Forwarded-*`.
 
-## Modo B — Plugin PHP + puente Node
+## Modo B — Plugin PHP autónomo
+
+El plugin funciona en modo PHP sin componentes de Node. En Ajustes → Deartex, elige
+**PHP autónomo (sin Node)** (valor predeterminado). Configura opcionalmente IPs exactas,
+fragmentos de User-Agent permitidos y rutas excluidas. Se mantiene la respuesta real para
+peticiones no detectadas y no se inyecta JS ni se altera el HTML.
+
+## Modo C — Plugin PHP + puente Node
 
 El plugin PHP intercepta la petición en WordPress y llama por loopback a un servicio Node
 firmado con HMAC-SHA256 (`createDecisionService`). Node decide el tier y, si procede,
@@ -102,7 +115,7 @@ admite globs `**`: `/wp-includes` cubre `/wp-includes/js/...`, pero no `/wp-incl
 Para reglas complejas usa `RegExp` en `exclusions.paths`. `sitePath` y `restApiPath` delimitan
 la superficie; `excludeWpCron` y `excludeAdminAjax` permiten revertir esas dos exclusiones.
 
-## Contrato del puente HMAC (Modo B)
+## Contrato del puente HMAC (Modo C)
 
 Todas las llamadas del plugin PHP al servicio Node son `POST` con `Content-Type:
 application/json` y las cabeceras:
@@ -166,7 +179,7 @@ conflicto con directrices de buscadores (cloaking) o términos de proveedores de
    que un cliente remoto no pueda falsificar la IP permitida.
 3. **Cabeceras reenviadas:** `trustProxy: false` por defecto. No actives `trustProxy` ni
    `detectors.handshake.trustHeaders` salvo que un proxy de confianza **sobrescriba** y
-   **elimine** `X-Forwarded-*` / `X-Deartex-*` del cliente. En Modo B, PHP debe enviar
+   **elimine** `X-Forwarded-*` / `X-Deartex-*` del cliente. En Modo C, PHP debe enviar
    `REMOTE_ADDR`, no `X-Forwarded-For` sin filtrar.
 4. **No cachear challenge/decoy:** verifica que plugins de caché de WP y el CDN respeten
    `no-store` y `Vary: User-Agent`, y excluyan `/__deartex/*`.
@@ -174,7 +187,7 @@ conflicto con directrices de buscadores (cloaking) o términos de proveedores de
    `/wp-cron.php` o `/wp-admin/admin-ajax.php` rompe tareas y AJAX legítimos; `/wp-json/`
    suele requerir acceso para integraciones y crawlers verificados.
 6. **No es autenticación:** no sustituye WAF, rate limiting ni protección de `/wp-login.php`.
-7. **Fail-open consciente:** si Node cae en Modo B el sitio queda sin protección deartex;
+7. **Fail-open consciente:** si Node cae en Modo C el sitio queda sin protección deartex;
    monitoriza el puente y aplica ACL en el borde para tráfico crítico.
 
 ## Configuración
@@ -227,7 +240,7 @@ http.createServer(handler).listen(3000);
 Para reutilizar el guard en otro servidor Node: `const guard = createWordPressGuard(config)`,
 con `.core`, `.config`, `.wordpress` y `.decisionService`.
 
-### Modo B — servicio puente Node + plugin PHP
+### Modo C — servicio puente Node + plugin PHP
 
 Servidor Node (solo loopback):
 
@@ -295,10 +308,10 @@ exclusión WP y reescritura HTML). `php -l wordpress/deartex/deartex.php` es opc
 
 ## Limitaciones
 
-- En Modo B, fail-open significa que una caída del servicio Node deja WordPress sin
+- En Modo C, fail-open significa que una caída del servicio Node deja WordPress sin
   protección deartex; la disponibilidad del puente es crítica.
 - Sin almacén de nonces, la ventana `clockSkewMs` permite replay de peticiones firmadas
   capturadas dentro de esa ventana.
-- En Modo B la sonda JS depende de reenviar `/__deartex/*` y de que la cookie de clearance
+- En Modo C la sonda JS depende de reenviar `/__deartex/*` y de que la cookie de clearance
   emitida por Node llegue al cliente a través de WordPress.
 - El contenido servido por nginx/CDN sin pasar por el proxy ni por el plugin no se analiza.

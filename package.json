@@ -28,7 +28,8 @@
   ],
   "scripts": {
     "test": "node --test",
-    "test:one": "node --test"
+    "test:one": "node --test",
+    "plugin:zip": "node wordpress/build-zip.js"
   },
   "keywords": [
     "anti-bot",

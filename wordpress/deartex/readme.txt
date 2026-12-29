@@ -4,52 +4,53 @@ Tags: security, anti-bot, anti-scraping, firewall, challenge
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 0.1.0
+Stable tag: 0.2.0
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
-Protección de puerta para WordPress frente a escáneres, rastreadores de IA y agentes automatizados, mediante el servicio Node local de deartex.
+Protección PHP autónoma para WordPress frente a firmas ARTEX/Norma y clientes conocidos de automatización. El puente Node avanzado es opcional.
 
 == Descripción ==
 
-Deartex conecta WordPress con el servicio Node de deartex (sin dependencias externas) a través de un puente HTTP por loopback firmado con HMAC-SHA256.
+El plugin funciona en modo PHP autónomo sin Node.js, npm, servicios externos ni sondas JavaScript:
 
-* Clasifica cada petición del front-end (`serve`, `challenge` o `decoy`) antes de cargar la plantilla.
-* En `challenge` / `decoy` responde directamente con el estado, cabeceras (incluidas `Set-Cookie`) y cuerpo devueltos por Node, sin ejecutar `wp_head` ni mostrar el contenido real.
-* En `serve` inyecta la sonda de navegador (`/__deartex/probe.js`) y, si procede, el script de reto, y transforma el HTML con las 8 defensas de deartex (inyección HTML, inyección de prompts, detección curl+JS, análisis de navegador, metadatos, WebFetch, entradas de IA y handshake TLS) para agentes automatizados.
-* Reenvía los endpoints internos `/__deartex/*` (`probe.js`, `challenge.js`, `verify`, `beacon`, `consent`) al servicio Node, conservando estado, cookies y cuerpo.
-* Protege también la API REST mediante `rest_pre_dispatch`, reutilizando la misma decisión cacheada por petición.
-* Fail-open: si el servicio Node no responde o no se configura un secreto compartido, WordPress sigue funcionando con normalidad.
+* Detecta firmas explícitas ARTEX/Norma en User-Agent y cabeceras `X-Artex-*` / `X-Norma-*`.
+* Bloquea User-Agents conocidos de scanners y herramientas de automatización con HTTP 403 antes de cargar la plantilla.
+* Aplica el mismo bloqueo a REST; las demás peticiones continúan normalmente.
+* Mantiene por 15 minutos una marca efímera basada en HMAC del IP y User-Agent; no guarda los valores originales ni los escribe en logs.
+* Permite excluir IP exacta, subcadenas de User-Agent y rutas.
+* No usa fingerprinting, PoW, cookies de tracking ni llamadas externas.
 
-La transformación se limita a respuestas HTML del front-end de hasta 2 MiB; se excluyen administración, AJAX, cron, REST, feeds, binarios y las rutas configuradas en «Rutas excluidas».
+El modo autónomo es deliberadamente más limitado que el motor Node: no inspecciona TLS, no hace browser fingerprinting, no ejecuta retos PoW y no transforma el HTML servido normalmente.
+El modo «Puente Node (avanzado)» conserva la clasificación y transformación del servicio Node con HMAC.
+
+Se excluyen administración, AJAX, cron, feeds y rutas configuradas. REST se clasifica localmente para poder rechazar automatización detectada.
 
 == Instalación ==
 
-1. Copia la carpeta `wordpress/deartex` a `wp-content/plugins/deartex` (o instala el plugin desde el panel de WordPress).
-2. Activa «Deartex» en Plugins → Plugins instalados.
-3. Arranca el servicio Node incluido en el repositorio (`deartex/src/wordpress`) en el mismo servidor, por ejemplo:
+1. Genera `dist/deartex-wordpress-0.2.0.zip` con `npm run plugin:zip` (o descarga el ZIP de la publicación).
+2. En WordPress abre Plugins → Añadir nuevo → Subir plugin, selecciona el ZIP y pulsa Instalar.
+   También puedes extraer el ZIP y copiar la carpeta `deartex` a `wp-content/plugins/`.
+3. Activa «Deartex» en Plugins → Plugins instalados.
+4. En Ajustes → Deartex, deja «Modo» en **PHP autónomo (sin Node)** y activa Deartex. No se requiere configuración adicional.
 
-   `DEARTEX_SECRET=<secreto> DEARTEX_BRIDGE_SECRET=<secreto> node src/wordpress`
+5. Si el sitio está detrás de un proxy confiable, activa «Confiar en cabeceras de proxy» para que Deartex use la IP real al aplicar la whitelist.
 
-   Ambos procesos deben compartir exactamente el mismo valor de `DEARTEX_BRIDGE_SECRET` (en Node se lee como `DEARTEX_BRIDGE_SECRET`; `DEARTEX_SECRET` es el secreto interno de la biblioteca deartex). El plugin acepta las constantes `DEARTEX_BRIDGE_SECRET`, `DEARTEX_BRIDGE_URL` y `DEARTEX_NODE_TIMEOUT_MS` en `wp-config.php`; cuando están definidas tienen prioridad sobre los ajustes de la interfaz.
-4. En Ajustes → Deartex, configura:
-   * **URL del servicio Node**: por defecto `http://127.0.0.1:4310`.
-   * **Secreto compartido del puente**: el mismo valor usado al arrancar Node (nunca se muestra una vez guardado).
-   * **Rutas de decisión y transformación**: por defecto `/__deartex/wp/decide` y `/__deartex/wp/transform`.
-   * **Transformar HTML**, **Activar Deartex**, **Confiar en cabeceras de proxy** y **Rutas excluidas** según tu entorno.
-5. Comprueba que desaparece el aviso «El puente está desactivado…» y carga la portada para verificar que la sonda y las transformaciones se aplican.
-
-Se recomienda mantener el servicio Node escuchando solo en `127.0.0.1` y gestionarlo con systemd o un supervisor equivalente.
+Para usar el modo puente, selecciona «Puente Node», configura URL y secreto HMAC, y ejecuta el servicio Node en loopback. El secreto nunca se muestra una vez guardado.
 
 == Preguntas frecuentes ==
 
-= ¿Qué ocurre si el servicio Node está caído? =
+= ¿Qué puede detectar el modo PHP autónomo? =
 
-El plugin falla abierto (fail-open): no bloquea la web, no muestra errores y sirve el HTML original intacto.
+Firmas ARTEX/Norma, herramientas de escaneo y algunos User-Agents de bots conocidos. Un cliente puede falsificar o cambiar su User-Agent; esto no sustituye un WAF, rate limiting ni autenticación.
+
+= ¿El modo PHP genera retos o modifica la página? =
+
+No. Bloquea coincidencias claras con una respuesta 403, sin ejecutar JavaScript ni alterar las páginas que permite. PoW, fingerprinting y transformaciones solo pertenecen al motor Node.
 
 = ¿Dónde se guarda el secreto? =
 
-En la opción `deartex_bridge_secret` de la base de datos, o mejor aún en la constante `DEARTEX_BRIDGE_SECRET` de `wp-config.php`. El campo de la interfaz es de tipo `password`, no imprime el valor almacenado y el plugin nunca lo escribe en logs.
+Solo se necesita en modo puente: en la opción `deartex_bridge_secret` o en la constante `DEARTEX_BRIDGE_SECRET` de `wp-config.php`. El campo es de tipo `password`; el valor almacenado no se imprime.
 
 = ¿Debo activar «Confiar en cabeceras de proxy»? =
 
@@ -61,7 +62,7 @@ Para no interferir con wp-cron, admin-ajax, archivos de WordPress, subidas, feed
 
 = ¿La API REST queda protegida? =
 
-Sí. Si la decisión cacheada no es `serve`, `rest_pre_dispatch` devuelve un `WP_Error` con el estado y el cuerpo de la decisión sin realizar una segunda llamada HTTP.
+Sí. Las firmas y clientes detectados reciben JSON con estado 403; el resto de solicitudes pasa a WordPress.
 
 == Seguridad ==
 
@@ -69,9 +70,15 @@ Sí. Si la decisión cacheada no es `serve`, `rest_pre_dispatch` devuelve un `WP
 * El host del cliente nunca se reenvía como `Host` al servicio Node: el destino lo fija `deartex_node_url`.
 * Los ajustes requieren la capacidad `manage_options`, incluyen nonce (`deartex_settings`) y validan URL, rutas y listas de exclusión.
 * Las cabeceras de respuesta se aplican sin CRLF y sin sobrescribir cabeceras ya enviadas; los `src` de scripts inyectados se restringen al mismo origen.
+* La whitelist de IP es exacta (no CIDR). El modo PHP no almacena IP ni User-Agent en claro para su marca efímera.
 * No se registran secretos ni datos de peticiones en logs de WordPress.
 
 == Changelog ==
+
+= 0.2.0 =
+* Añade modo PHP autónomo sin Node, con bloqueo de firmas explícitas y User-Agents conocidos.
+* Añade allowlists locales de IP exacta y subcadenas de User-Agent.
+* Mantiene el puente Node como modo opcional.
 
 = 0.1.0 =
 * Primera versión: puente HMAC con `/__deartex/wp/decide` y `/__deartex/wp/transform`, reenvío de `/__deartex/*`, buffer de transformación HTML, protección REST y página de ajustes.

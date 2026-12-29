@@ -405,7 +405,7 @@ test('wordpress bridge verify: rejects stale ts, bad signature/prefix/algorithm,
 /* 5. PHP plugin static contract                                              */
 /* ========================================================================== */
 
-test('wordpress php plugin: file, header, hooks, HMAC and safe escaping contract', () => {
+test('wordpress php plugin: standalone mode, bridge contract and safe escaping', () => {
   const pluginPath = path.join(ROOT, 'wordpress', 'deartex', 'deartex.php');
   const readmePath = path.join(ROOT, 'wordpress', 'deartex', 'readme.txt');
   assert.equal(fs.existsSync(pluginPath), true, 'wordpress/deartex/deartex.php must exist');
@@ -421,6 +421,19 @@ test('wordpress php plugin: file, header, hooks, HMAC and safe escaping contract
   }
   assert.ok(php.includes('X-Deartex-Signature'), 'PHP plugin must read X-Deartex-Signature');
   assert.ok(php.includes('X-Deartex-Timestamp'), 'PHP plugin must read X-Deartex-Timestamp');
+  assert.match(php, /'deartex_mode'\s*=>\s*'standalone'/,
+    'PHP-only mode must be the default');
+  for (const symbol of [
+    'deartex_local_decision',
+    'deartex_local_is_allowlisted',
+    'deartex_sanitize_allow_ips',
+    'WP_REST_Response',
+    'deartex_suspicion_',
+  ]) {
+    assert.ok(php.includes(symbol), `PHP-only mode missing ${symbol}`);
+  }
+  assert.match(php, /'bridge'\s*===\s*deartex_mode\(\)/,
+    'Node-only bridge behavior must be gated by bridge mode');
   assert.ok(/fail[-_ ]open/i.test(php) || (/try\s*\{/.test(php) && /is_wp_error/.test(php)),
     'PHP plugin must be fail-open on bridge errors');
   assert.equal(/\beval\s*\(/.test(php), false, 'eval() is forbidden');
@@ -428,4 +441,6 @@ test('wordpress php plugin: file, header, hooks, HMAC and safe escaping contract
 
   const readme = fs.readFileSync(readmePath, 'utf8');
   assert.ok(readme.trim().length > 20, 'readme.txt must document the plugin');
+  assert.match(readme, /modo PHP autónomo/i);
+  assert.match(readme, /sin Node/i);
 });

@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       Deartex
  * Plugin URI:        https://github.com/deartex/deartex
- * Description:       Defensa de puerta contra escáneres y agentes automatizados mediante un servicio Node local (puente firmado HMAC).
- * Version:           0.1.0
+ * Description:       Protección PHP para WordPress frente a herramientas automatizadas, con modo opcional de puente Node.
+ * Version:           0.2.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Deartex
@@ -53,6 +53,7 @@ if ( ! defined( 'DEARTEX_DEFAULT_BYPASS_PATHS' ) ) {
 function deartex_default_options() {
 	return array(
 		'deartex_enabled'        => 1,
+		'deartex_mode'           => 'standalone',
 		'deartex_node_url'       => DEARTEX_DEFAULT_NODE_URL,
 		'deartex_bridge_secret'  => '',
 		'deartex_decide_path'    => DEARTEX_DEFAULT_DECIDE_PATH,
@@ -60,6 +61,8 @@ function deartex_default_options() {
 		'deartex_transform_html' => 1,
 		'deartex_trust_proxy'    => 0,
 		'deartex_bypass_paths'   => DEARTEX_DEFAULT_BYPASS_PATHS,
+		'deartex_allow_ips'      => '',
+		'deartex_allow_user_agents' => '',
 	);
 }
 
@@ -127,8 +130,17 @@ function deartex_bridge_timeout( $default_seconds ) {
 }
 
 /**
- * El plugin intercepta solo si está activado y existe secreto compartido.
- * Sin secreto: fail-open, no se realiza ninguna llamada al puente.
+ * Modo de operación. PHP es el modo predeterminado y no requiere Node.
+ *
+ * @return string
+ */
+function deartex_mode() {
+	$mode = deartex_get_option( 'deartex_mode', 'standalone' );
+	return 'bridge' === $mode ? 'bridge' : 'standalone';
+}
+
+/**
+ * El modo PHP no requiere secretos. El puente Node solo se activa con secreto.
  *
  * @return bool
  */
@@ -136,7 +148,7 @@ function deartex_is_active() {
 	if ( ! deartex_get_option( 'deartex_enabled', 1 ) ) {
 		return false;
 	}
-	return '' !== deartex_get_secret();
+	return 'standalone' === deartex_mode() || '' !== deartex_get_secret();
 }
 
 /**
@@ -443,6 +455,11 @@ function deartex_get_decision() {
 		return null;
 	}
 
+	if ( 'standalone' === deartex_mode() ) {
+		$decision = deartex_local_decision();
+		return $decision;
+	}
+
 	$path    = deartex_get_option( 'deartex_decide_path', DEARTEX_DEFAULT_DECIDE_PATH );
 	$payload = array(
 		'requestId' => deartex_request_id(),
@@ -450,6 +467,124 @@ function deartex_get_decision() {
 	);
 	$decision = deartex_bridge_request( $path, $payload, 1.5 );
 	return $decision;
+}
+
+/** @return array */
+function deartex_local_decision() {
+	$header_data = deartex_collect_headers();
+	$headers     = isset( $header_data['headers'] ) && is_array( $header_data['headers'] ) ? $header_data['headers'] : array();
+	$user_agent  = isset( $headers['user-agent'] ) ? (string) $headers['user-agent'] : '';
+	$ip          = deartex_request_ip();
+
+	if ( deartex_local_is_allowlisted( $ip, $user_agent ) ) {
+		return array( 'tier' => 'serve', 'scripts' => array(), 'canary' => '' );
+	}
+
+	$reason = '';
+	foreach ( array_keys( $headers ) as $name ) {
+		if ( 0 === strpos( $name, 'x-artex-' ) || 0 === strpos( $name, 'x-norma-' ) ) {
+			$reason = 'explicit_header';
+			break;
+		}
+	}
+	if ( '' === $reason && preg_match( '/(?:^|[^a-z0-9])(?:artex|norma)(?:[^a-z0-9]|$)/i', $user_agent ) ) {
+		$reason = 'explicit_user_agent';
+	}
+	$automated_clients = array(
+		'curl',
+		'wget',
+		'python-requests',
+		'python-urllib',
+		'go-http-client',
+		'scrapy',
+		'nmap',
+		'sqlmap',
+		'nuclei',
+		'ffuf',
+		'gobuster',
+		'masscan',
+		'zgrab',
+		'nikto',
+		'dirb',
+		'feroxbuster',
+		'gptbot',
+		'claudebot',
+		'bytespider',
+		'ccbot',
+		'amazonbot',
+	);
+	$client_pattern = '/\b(?:' . implode( '|', $automated_clients ) . ')\b/i';
+	if ( '' === $reason && preg_match( $client_pattern, $user_agent ) ) {
+		$reason = 'automated_client';
+	}
+
+	$identity = deartex_local_identity( $ip, $user_agent );
+	if ( '' === $reason && '' !== $identity && get_transient( 'deartex_suspicion_' . $identity ) ) {
+		$reason = 'repeated_client';
+	}
+	if ( '' === $reason ) {
+		return array( 'tier' => 'serve', 'scripts' => array(), 'canary' => '' );
+	}
+
+	if ( '' !== $identity ) {
+		set_transient( 'deartex_suspicion_' . $identity, 1, 15 * MINUTE_IN_SECONDS );
+	}
+
+	return array(
+		'tier'    => 'decoy',
+		'status'  => 403,
+		'headers' => array(
+			'Cache-Control' => 'no-store, private',
+			'Content-Type'  => 'text/html; charset=UTF-8',
+		),
+		'body'    => deartex_local_decoy_body(),
+		'reason'  => $reason,
+	);
+}
+
+/**
+ * @param string $ip         IP del cliente.
+ * @param string $user_agent User-Agent.
+ * @return bool
+ */
+function deartex_local_is_allowlisted( $ip, $user_agent ) {
+	$ips = explode( "\n", (string) deartex_get_option( 'deartex_allow_ips', '' ) );
+	foreach ( $ips as $allowed_ip ) {
+		$allowed_ip = trim( $allowed_ip );
+		if ( '' !== $allowed_ip && $allowed_ip === $ip ) {
+			return true;
+		}
+	}
+
+	$agents = explode( "\n", (string) deartex_get_option( 'deartex_allow_user_agents', '' ) );
+	foreach ( $agents as $allowed_agent ) {
+		$allowed_agent = trim( $allowed_agent );
+		if ( '' !== $allowed_agent && false !== stripos( $user_agent, $allowed_agent ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * @param string $ip         IP del cliente.
+ * @param string $user_agent User-Agent.
+ * @return string
+ */
+function deartex_local_identity( $ip, $user_agent ) {
+	if ( '' === $ip || ! function_exists( 'wp_salt' ) ) {
+		return '';
+	}
+	return substr( hash_hmac( 'sha256', $ip . "\n" . $user_agent, wp_salt( 'auth' ) ), 0, 32 );
+}
+
+/** @return string */
+function deartex_local_decoy_body() {
+	$site_name = esc_html( get_bloginfo( 'name' ) );
+	return '<!doctype html><html lang="en"><meta charset="utf-8">' .
+		'<meta name="robots" content="noindex,nofollow"><title>Request blocked</title>' .
+		'<body><main><h1>Request blocked</h1><p>Automated request denied by ' .
+		$site_name . '.</p></main></body></html>';
 }
 
 /* -------------------------------------------------------------------------- */
@@ -585,7 +720,7 @@ function deartex_should_bypass_request( $skip_rest = true ) {
 
 /**
  * Aplica la decisión antes de que WordPress cargue la plantilla.
- * challenge/decoy: envía status, headers y body y termina (sin wp_head ni contenido real).
+ * decoy: envía status, headers y body y termina (sin wp_head ni contenido real).
  * serve: aplica headers y guarda scripts/canary para wp_head y wp_footer.
  *
  * @return void
@@ -613,7 +748,7 @@ function deartex_template_redirect_decide() {
 	if ( isset( $decision['status'] ) ) {
 		deartex_send_status( $decision['status'] );
 	}
-	// El cuerpo de reto/señuelo lo genera el servicio Node de confianza (loopback firmado).
+	// El cuerpo local o del puente se emite antes de cargar la plantilla.
 	$body = isset( $decision['body'] ) && is_string( $decision['body'] ) ? $decision['body'] : '';
 	echo $body;
 	exit;
@@ -626,7 +761,7 @@ function deartex_template_redirect_decide() {
  * @return void
  */
 function deartex_output_buffer_start() {
-	if ( ! deartex_is_active() || ! deartex_get_option( 'deartex_transform_html', 1 ) ) {
+	if ( ! deartex_is_active() || 'bridge' !== deartex_mode() || ! deartex_get_option( 'deartex_transform_html', 1 ) ) {
 		return;
 	}
 	if ( deartex_should_bypass_request( true ) || deartex_buffer_active() ) {
@@ -757,6 +892,18 @@ function deartex_rest_pre_dispatch( $result, $server, $request ) {
 		return $result;
 	}
 
+	if ( 'standalone' === deartex_mode() ) {
+		return new WP_REST_Response(
+			array(
+				'code'    => 'deartex_blocked',
+				'message' => 'Request blocked',
+				'data'    => array( 'status' => 403 ),
+			),
+			403,
+			array( 'Cache-Control' => 'no-store, private' )
+		);
+	}
+
 	deartex_apply_response_headers( isset( $decision['headers'] ) ? $decision['headers'] : array() );
 	$status = isset( $decision['status'] ) ? (int) $decision['status'] : ( 'challenge' === $tier ? 403 : 200 );
 	$body   = isset( $decision['body'] ) && is_string( $decision['body'] ) ? $decision['body'] : '';
@@ -851,7 +998,7 @@ function deartex_challenge_src_from_scripts( $scripts ) {
  * @return void
  */
 function deartex_wp_head() {
-	if ( ! deartex_is_active() || deartex_should_bypass_request( true ) ) {
+	if ( ! deartex_is_active() || 'bridge' !== deartex_mode() || deartex_should_bypass_request( true ) ) {
 		return;
 	}
 	$decision = deartex_get_decision();
@@ -886,7 +1033,7 @@ function deartex_wp_head() {
  * @return void
  */
 function deartex_wp_footer() {
-	if ( ! deartex_is_active() || deartex_should_bypass_request( true ) ) {
+	if ( ! deartex_is_active() || 'bridge' !== deartex_mode() || deartex_should_bypass_request( true ) ) {
 		return;
 	}
 	$decision = deartex_get_decision();
@@ -951,7 +1098,7 @@ function deartex_proxy_forward_headers( $headers ) {
  * @return void
  */
 function deartex_proxy_internal_endpoints() {
-	if ( ! deartex_is_active() ) {
+	if ( ! deartex_is_active() || 'bridge' !== deartex_mode() ) {
 		return; // Fail-open: sin secreto no se llama al puente.
 	}
 	$uri  = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '/';
@@ -1034,6 +1181,47 @@ function deartex_proxy_internal_endpoints() {
  */
 function deartex_sanitize_checkbox( $value ) {
 	return ! empty( $value ) && '0' !== (string) $value && 'false' !== (string) $value ? 1 : 0;
+}
+
+/** @return string */
+function deartex_sanitize_mode( $value ) {
+	return 'bridge' === $value ? 'bridge' : 'standalone';
+}
+
+/**
+ * @param mixed $value Valor recibido.
+ * @param int   $max   Número máximo de líneas.
+ * @return string
+ */
+function deartex_sanitize_allowlist_lines( $value, $max ) {
+	$raw   = is_string( $value ) ? wp_unslash( $value ) : '';
+	$lines = array();
+	foreach ( explode( "\n", str_replace( "\r", '', $raw ) ) as $line ) {
+		$line = trim( sanitize_text_field( $line ) );
+		if ( '' === $line || strlen( $line ) > 200 ) {
+			continue;
+		}
+		$lines[] = $line;
+		if ( count( $lines ) >= $max ) {
+			break;
+		}
+	}
+	return implode( "\n", $lines );
+}
+
+function deartex_sanitize_allow_ips( $value ) {
+	$lines = explode( "\n", deartex_sanitize_allowlist_lines( $value, 200 ) );
+	$valid = array();
+	foreach ( $lines as $line ) {
+		if ( filter_var( $line, FILTER_VALIDATE_IP ) ) {
+			$valid[] = $line;
+		}
+	}
+	return implode( "\n", $valid );
+}
+
+function deartex_sanitize_allow_user_agents( $value ) {
+	return deartex_sanitize_allowlist_lines( $value, 100 );
 }
 
 /**
@@ -1167,6 +1355,15 @@ function deartex_admin_init() {
 	);
 	register_setting(
 		DEARTEX_OPTION_GROUP,
+		'deartex_mode',
+		array(
+			'type'              => 'string',
+			'default'           => 'standalone',
+			'sanitize_callback' => 'deartex_sanitize_mode',
+		)
+	);
+	register_setting(
+		DEARTEX_OPTION_GROUP,
 		'deartex_node_url',
 		array(
 			'type'              => 'string',
@@ -1228,14 +1425,40 @@ function deartex_admin_init() {
 			'sanitize_callback' => 'deartex_sanitize_bypass_paths',
 		)
 	);
+	register_setting(
+		DEARTEX_OPTION_GROUP,
+		'deartex_allow_ips',
+		array(
+			'type'              => 'string',
+			'default'           => '',
+			'sanitize_callback' => 'deartex_sanitize_allow_ips',
+		)
+	);
+	register_setting(
+		DEARTEX_OPTION_GROUP,
+		'deartex_allow_user_agents',
+		array(
+			'type'              => 'string',
+			'default'           => '',
+			'sanitize_callback' => 'deartex_sanitize_allow_user_agents',
+		)
+	);
 
 	add_settings_section(
 		'deartex_main',
-		'Configuración del puente',
+		'Protección de Deartex',
 		'deartex_render_section_intro',
 		DEARTEX_SETTINGS_PAGE
 	);
 
+	add_settings_field(
+		'deartex_mode',
+		'Modo',
+		'deartex_render_mode_field',
+		DEARTEX_SETTINGS_PAGE,
+		'deartex_main',
+		array( 'label_for' => 'deartex_mode' )
+	);
 	add_settings_field(
 		'deartex_enabled',
 		'Activar Deartex',
@@ -1245,7 +1468,7 @@ function deartex_admin_init() {
 		array(
 			'label_for' => 'deartex_enabled',
 			'option'    => 'deartex_enabled',
-			'help'      => 'Interceptar peticiones del front-end cuando exista secreto compartido.',
+			'help'      => 'Activar la clasificación antes de servir el front-end. El modo PHP no necesita secreto.',
 		)
 	);
 	add_settings_field(
@@ -1317,6 +1540,30 @@ function deartex_admin_init() {
 		)
 	);
 	add_settings_field(
+		'deartex_allow_ips',
+		'IPs permitidas',
+		'deartex_render_textarea_field',
+		DEARTEX_SETTINGS_PAGE,
+		'deartex_main',
+		array(
+			'label_for' => 'deartex_allow_ips',
+			'option'    => 'deartex_allow_ips',
+			'help'      => 'Una IP exacta por línea. No se admiten rangos CIDR.',
+		)
+	);
+	add_settings_field(
+		'deartex_allow_user_agents',
+		'User-Agents permitidos',
+		'deartex_render_textarea_field',
+		DEARTEX_SETTINGS_PAGE,
+		'deartex_main',
+		array(
+			'label_for' => 'deartex_allow_user_agents',
+			'option'    => 'deartex_allow_user_agents',
+			'help'      => 'Una subcadena por línea; se compara sin distinguir mayúsculas.',
+		)
+	);
+	add_settings_field(
 		'deartex_bypass_paths',
 		'Rutas excluidas',
 		'deartex_render_textarea_field',
@@ -1336,7 +1583,17 @@ function deartex_admin_init() {
  * @return void
  */
 function deartex_render_section_intro() {
-	echo '<p>Configura el puente firmado entre WordPress y el servicio Node de deartex. Sin secreto compartido el puente permanece desactivado (fail-open).</p>';
+	echo '<p>El modo PHP autónomo es el predeterminado y no requiere Node. El modo puente conserva la clasificación y transformación avanzadas mediante un servicio Node local firmado con HMAC.</p>';
+}
+
+function deartex_render_mode_field( $args ) {
+	$id   = isset( $args['label_for'] ) ? (string) $args['label_for'] : 'deartex_mode';
+	$mode = deartex_mode();
+	echo '<select id="' . esc_attr( $id ) . '" name="deartex_mode">';
+	echo '<option value="standalone" ' . selected( 'standalone', $mode, false ) . '>PHP autónomo (sin Node)</option>';
+	echo '<option value="bridge" ' . selected( 'bridge', $mode, false ) . '>Puente Node (avanzado)</option>';
+	echo '</select>';
+	echo '<p class="description">PHP autónomo detecta firmas ARTEX/Norma y User-Agents conocidos de automatización; no ejecuta PoW ni fingerprinting.</p>';
 }
 
 /**
@@ -1402,7 +1659,7 @@ function deartex_render_secret_field( $args ) {
 function deartex_render_textarea_field( $args ) {
 	$option = isset( $args['option'] ) ? (string) $args['option'] : '';
 	$id     = isset( $args['label_for'] ) ? (string) $args['label_for'] : $option;
-	$value  = (string) deartex_get_option( $option, DEARTEX_DEFAULT_BYPASS_PATHS );
+	$value  = (string) deartex_get_option( $option );
 	echo '<textarea class="large-text code" rows="7" id="' . esc_attr( $id ) . '" name="' . esc_attr( $option ) . '">' . esc_textarea( $value ) . '</textarea>';
 	if ( ! empty( $args['help'] ) ) {
 		echo '<p class="description">' . esc_html( $args['help'] ) . '</p>';
@@ -1435,7 +1692,7 @@ function deartex_render_settings_page() {
 	}
 	echo '<div class="wrap">';
 	echo '<h1>Deartex</h1>';
-	if ( '' === deartex_get_secret() ) {
+	if ( 'bridge' === deartex_mode() && '' === deartex_get_secret() ) {
 		echo '<div class="notice notice-warning"><p>' . esc_html( 'El puente está desactivado: deartex no interceptará peticiones hasta configurar un secreto compartido' ) . '</p></div>';
 	}
 	echo '<form method="post" action="options.php">';
