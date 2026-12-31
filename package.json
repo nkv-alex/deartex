@@ -1,14 +1,20 @@
 {
   "name": "deartex",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Defensive Node.js middleware with verified search-crawler handling, privacy controls, scoped deployment safeguards and optional decoy responses.",
   "license": "MIT",
   "main": "src/index.js",
   "types": "types/index.d.ts",
   "type": "commonjs",
   "exports": {
-    ".": { "types": "./types/index.d.ts", "default": "./src/index.js" },
-    "./wordpress": { "types": "./types/wordpress.d.ts", "default": "./src/wordpress/index.js" },
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./wordpress": {
+      "types": "./types/wordpress.d.ts",
+      "default": "./src/wordpress/index.js"
+    },
     "./package.json": "./package.json",
     "./src/*": "./src/*"
   },

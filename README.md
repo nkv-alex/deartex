@@ -713,6 +713,19 @@ defecto se excluyen `/wp-cron.php`, `/wp-admin/admin-ajax.php`, `/wp-includes`,
 `/wp-content/uploads`, `/favicon.ico`, `/robots.txt` y `OPTIONS` para no romper el
 funcionamiento del CMS.
 
+## Spring Boot (Java)
+
+El módulo autónomo `spring-boot/` porta el contrato a Java 17 y Spring Boot 3.4.1, sin
+Node.js ni Express en runtime. Registra automáticamente el filtro servlet y permite
+configurar `deartex.*` desde `application.properties` o variables de entorno. Consulta
+la [guía de Spring Boot](docs/SPRING-BOOT.md) para integración, endpoints, diferencias y
+ejemplos. Se valida en CI por separado con Maven.
+
+## Rust
+
+El crate autónomo `rust/` integra Deartex con Axum. Incluye la guía de uso en
+[rust/README.md](rust/README.md) y se valida en CI con `cargo fmt` y `cargo test`.
+
 ## Pruebas
 
 ```bash
@@ -728,6 +741,18 @@ unitarias y de integración de los complementos WordPress (superficies, exclusio
 proxy, puente HMAC y contrato del plugin PHP). Si PHP CLI está disponible, también ejecuta
 un contrato del plugin con stubs de WordPress; no requiere una instalación WordPress para
 `npm test`. El plugin se validó aparte en WordPress 7.2 real.
+
+El módulo Java tiene pruebas de contrato/paridad y filtro HTTP:
+
+```bash
+mvn -f spring-boot/pom.xml verify
+```
+
+El crate Rust se valida con:
+
+```bash
+cargo test --manifest-path rust/Cargo.toml --locked
+```
 
 ## Estructura
 
@@ -748,10 +773,14 @@ src/
   client/scripts.js   sonda JS + script de reto PoW
   utils/              cabeceras, cookies, html, paths, random, tls-fingerprint
 wordpress/deartex/    plugin PHP de WordPress + readme.txt
+spring-boot/          módulo Java 17 / Spring Boot + pruebas
+rust/                 crate Rust/Axum + pruebas
 test/                 pruebas node:test
 examples/             demo HTTP + ejemplo de proxy para WordPress
 docs/CONTRACT.md      contrato interno de módulos
 docs/WORDPRESS.md     integración con WordPress
+docs/SPRING-BOOT.md   integración con Spring Boot
+rust/README.md        integración y límites del port Rust
 SECURITY.md           notas de seguridad y uso responsable
 ```
 
