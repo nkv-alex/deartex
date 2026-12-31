@@ -725,6 +725,13 @@ ejemplos. Se valida en CI por separado con Maven.
 
 El crate autónomo `rust/` integra Deartex con Axum. Incluye la guía de uso en
 [rust/README.md](rust/README.md) y se valida en CI con `cargo fmt` y `cargo test`.
+Su paridad con Node todavía es parcial; la guía documenta las diferencias actuales.
+
+## Próximo port candidato
+
+Go con `net/http` es el siguiente candidato: permitiría integrar Deartex como middleware
+en servicios Go y distribuirlo como binario. **Aún no hay una implementación Go en este
+repositorio.**
 
 ## Pruebas
 
