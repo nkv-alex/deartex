@@ -9,6 +9,36 @@ permissions:
   contents: read
 
 jobs:
+  rust:
+    name: Test (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --manifest-path rust/Cargo.toml -- --check
+      - name: Run Rust tests
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+
+  spring-boot:
+    name: Test (Spring Boot)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Verify Spring Boot module
+        run: mvn --batch-mode --file spring-boot/pom.xml verify
+
   test:
     name: Test (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
